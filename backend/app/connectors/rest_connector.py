@@ -31,32 +31,39 @@ class RESTConnector:
             logger.error("REST request failed", url=url, error=str(e))
             raise
 
+    @staticmethod
+    def records_from_data(data: Any) -> List[Dict[str, Any]]:
+        """Flatten a decoded JSON payload into records (shared by read/validate)."""
+        records: List[Dict[str, Any]] = []
+        if data is None:
+            return records
+        if isinstance(data, list):
+            for item in data:
+                if isinstance(item, dict):
+                    records.append(item)
+                else:
+                    records.append({"value": item})
+        elif isinstance(data, dict):
+            for key, value in data.items():
+                if isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, dict):
+                            records.append({"_key": key, **item})
+                        else:
+                            records.append({"_key": key, "value": item})
+                elif isinstance(value, dict):
+                    records.append({"_key": key, **value})
+                else:
+                    records.append({"_key": key, "value": value})
+        return records
+
     def read(self, endpoint: str, params: Optional[Dict[str, Any]] = None) -> Iterator[Dict[str, Any]]:
         url = endpoint
         if params:
             query = "&".join(f"{k}={v}" for k, v in params.items())
             url = f"{endpoint}?{query}"
         data = self._request(url)
-        if data is None:
-            return
-        if isinstance(data, list):
-            for item in data:
-                if isinstance(item, dict):
-                    yield item
-                else:
-                    yield {"value": item}
-        elif isinstance(data, dict):
-            for key, value in data.items():
-                if isinstance(value, list):
-                    for item in value:
-                        if isinstance(item, dict):
-                            yield {"_key": key, **item}
-                        else:
-                            yield {"_key": key, "value": item}
-                elif isinstance(value, dict):
-                    yield {"_key": key, **value}
-                else:
-                    yield {"_key": key, "value": value}
+        yield from self.records_from_data(data)
         logger.info("REST read complete", endpoint=endpoint)
 
     def read_all(self, endpoint: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
@@ -64,8 +71,11 @@ class RESTConnector:
         logger.info("REST records loaded", count=len(records), endpoint=endpoint)
         return records
 
-    def validate(self, endpoint: str, required_fields: Optional[List[str]] = None) -> Dict[str, Any]:
-        records = self.read_all(endpoint)
+    def validate_data(self, data: Any, required_fields: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Validate an already-fetched payload. Batch 1: the HTTP layer fetches
+        via its allowlist/IP-pinned path and passes decoded data here, so no
+        second (unguarded) fetch occurs."""
+        records = self.records_from_data(data)
         validation = {
             "valid": True,
             "record_count": len(records),
@@ -82,3 +92,6 @@ class RESTConnector:
                         validation["valid"] = False
                         validation["errors"].append(f"Record {i} missing field: {field}")
         return validation
+
+    def validate(self, endpoint: str, required_fields: Optional[List[str]] = None) -> Dict[str, Any]:
+        return self.validate_data(self._request(endpoint), required_fields)

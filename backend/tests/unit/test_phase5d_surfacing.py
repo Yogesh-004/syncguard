@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from backend.app.main import app
 from backend.app.db.database import SessionLocal
-from backend.app.db.models import ConflictModel, MatchModel, PresenceObservationModel, SyncJobModel
+from backend.app.db.models import ConflictModel, MatchModel, PresenceObservationModel, RecordModel, SyncJobModel
 from backend.app.services import presence as ps
 
 SCOPE = {"source_a": "A", "source_b": "B", "snapshot_a": "sA", "snapshot_b": "sB"}
@@ -32,8 +32,22 @@ def _job(c, tag):
 def _seed_conflict(job_id):
     db = SessionLocal()
     try:
-        m = db.query(MatchModel).filter(MatchModel.entity_group_id == f"job-{job_id}").first()
-        assert m is not None, "pipeline produced no match to attach a conflict to"
+        candidates = db.query(MatchModel).filter(MatchModel.entity_group_id == f"job-{job_id}").all()
+        assert candidates, "pipeline produced no match to attach a conflict to"
+        # Batch 1 note: prefer the pair sharing a source_record_id (the
+        # "-shared" record present in both sources). Match ordering/scores
+        # legitimately changed when upload normalization started executing,
+        # so an unordered first() may now return a unique-unique pair whose
+        # record_b pipeline presence is ONLY_IN_B, not BOTH_PRESENT. Several
+        # tests below assert the shared record's BOTH_PRESENT surfacing;
+        # select that pair deterministically instead of relying on order.
+        m = candidates[0]
+        for cand in candidates:
+            ra = db.query(RecordModel).filter(RecordModel.id == cand.record_a_id).first()
+            rb = db.query(RecordModel).filter(RecordModel.id == cand.record_b_id).first()
+            if ra and rb and ra.source_record_id == rb.source_record_id:
+                m = cand
+                break
         cm = ConflictModel(record_a_id=m.record_a_id, record_b_id=m.record_b_id, match_id=m.id,
                            confidence=m.confidence, conflicting_fields=[{"field_name": "phone"}],
                            evidence={"job_id": job_id}, risk_level="HIGH",

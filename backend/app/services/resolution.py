@@ -436,26 +436,41 @@ def push_resolution(db, resolution_id: int, confirm: bool, simulate_error: Optio
         return done, False
     dry = db.query(SyncJobModel).filter(SyncJobModel.idempotency_key == key, SyncJobModel.status == "DRY_RUN").first()
     if not dry:
-        import time as _time2
-        for _ in range(150):
-            db.expire_all()
-            done0 = db.query(SyncJobModel).filter(SyncJobModel.idempotency_key == key, SyncJobModel.status == "SUCCESS").first()
-            if done0:
-                done0.response_metadata = {**(done0.response_metadata or {}), "already_applied": True}
-                return done0, False
-            _time2.sleep(0.1)
-        raise ResolutionError(422, "Dry run must complete before push")
+        # Batch 1: the dry run is a client-triggered prerequisite — never block
+        # the request waiting for it. One fresh re-read covers a push that
+        # completed concurrently; otherwise fail fast with 409.
+        db.expire_all()
+        done0 = db.query(SyncJobModel).filter(SyncJobModel.idempotency_key == key, SyncJobModel.status == "SUCCESS").first()
+        if done0:
+            done0.response_metadata = {**(done0.response_metadata or {}), "already_applied": True}
+            return done0, False
+        # Batch 1.1: distinguish "no dry run yet" from "a previous push already
+        # failed" — the latter needs the verify-before-retry endpoint, not a
+        # fresh dry run. Idempotency key (and thus the job) is unchanged; the
+        # retry path re-verifies target state before any second write.
+        failed = db.query(SyncJobModel).filter(
+            SyncJobModel.idempotency_key == key, SyncJobModel.status == "FAILED").first()
+        if failed:
+            if (failed.response_metadata or {}).get("retryable") is False:
+                raise ResolutionError(
+                    409,
+                    f"Previous push failed (sync job {failed.id}) and is not retryable — human review required")
+            raise ResolutionError(
+                409,
+                f"Previous push failed (sync job {failed.id}); retry with POST /sync-jobs/{failed.id}/retry")
+        raise ResolutionError(409, "Dry run must complete before push")
     claimed = db.query(SyncJobModel).filter(SyncJobModel.id == dry.id, SyncJobModel.status == "DRY_RUN").update(
         {"status": "PROCESSING"}, synchronize_session=False) == 1
     if not claimed:
-        import time as _time
-        for _ in range(150):
-            db.expire_all()
-            done2 = db.query(SyncJobModel).filter(SyncJobModel.idempotency_key == key, SyncJobModel.status == "SUCCESS").first()
-            if done2:
-                done2.response_metadata = {**(done2.response_metadata or {}), "already_applied": True}
-                return done2, False
-            _time.sleep(0.1)
+        # Batch 1: another request claimed this push first. Re-read once (the
+        # winner may already have succeeded); otherwise 409 so the client can
+        # retry and observe the idempotent already-applied result. The atomic
+        # DRY_RUN->PROCESSING claim above is unchanged: no duplicate writes.
+        db.expire_all()
+        done2 = db.query(SyncJobModel).filter(SyncJobModel.idempotency_key == key, SyncJobModel.status == "SUCCESS").first()
+        if done2:
+            done2.response_metadata = {**(done2.response_metadata or {}), "already_applied": True}
+            return done2, False
         raise ResolutionError(409, "Push already in progress concurrently")
     job = db.query(SyncJobModel).filter(SyncJobModel.id == dry.id).first()
     job.started_at = datetime.utcnow()

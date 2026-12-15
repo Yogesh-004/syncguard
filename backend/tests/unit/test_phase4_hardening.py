@@ -289,9 +289,16 @@ def test_parallel_push_idempotent():
         rid = c.get(f"/conflicts/{cid}/resolutions").json()[0]["id"]
         c.post(f"/resolutions/{rid}/dry-run")
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
-            rs = list(ex.map(lambda _: c.post(f"/resolutions/{rid}/push", json={"confirm": True}).json(), range(2)))
-        assert {r["sync_job_id"] for r in rs} == {rs[0]["sync_job_id"]}
-        assert all(r["status"] == "SUCCESS" for r in rs)
+            rs = list(ex.map(lambda _: c.post(f"/resolutions/{rid}/push", json={"confirm": True}), range(2)))
+        # Batch 1: exactly one concurrent caller applies the write. The other
+        # observes the completed result or a fast 409; retrying is idempotent
+        # and must land on the same sync job (no duplicate writes).
+        ok = [r.json() for r in rs if r.status_code == 200]
+        assert ok and all(r["status"] == "SUCCESS" for r in ok)
+        assert len({r["sync_job_id"] for r in ok}) == 1
+        retry = c.post(f"/resolutions/{rid}/push", json={"confirm": True}).json()
+        assert retry["sync_job_id"] == ok[0]["sync_job_id"]
+        assert retry["status"] == "SUCCESS"
 
 
 # ---------- 4T idempotency ----------
@@ -367,7 +374,7 @@ def test_push_without_confirm_422():
         assert c.post(f"/resolutions/{rid}/push", json={"confirm": False}).status_code == 422
 
 
-def test_push_without_dryrun_422():
+def test_push_without_dryrun_409():
     from backend.app.main import app
     with TestClient(app) as c:
         tag = f"pd{uuid.uuid4().hex[:6]}"
@@ -378,7 +385,9 @@ def test_push_without_dryrun_422():
         cid = c.get(f"/conflicts?source_id={sid}&limit=5").json()[0]["id"]
         c.post(f"/conflicts/{cid}/resolve", json={"action": "USE_SOURCE_A"})
         rid = c.get(f"/conflicts/{cid}/resolutions").json()[0]["id"]
-        assert c.post(f"/resolutions/{rid}/push", json={"confirm": True}).status_code == 422
+        # Batch 1: missing client-triggered prerequisite (dry run) -> fast 409,
+        # not a blocking poll ending in 422.
+        assert c.post(f"/resolutions/{rid}/push", json={"confirm": True}).status_code == 409
 
 
 def test_invalid_ids_rejected():
