@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     MAX_UPLOAD_SIZE_MB: int = 10
     DEMO_MODE: bool = True
+    SESSION_TTL_HOURS: int = 8
     CELERY_BROKER_URL: Optional[str] = None
     CELERY_RESULT_BACKEND: Optional[str] = None
     LOG_LEVEL: str = "INFO"

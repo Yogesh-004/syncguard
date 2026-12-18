@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile, File, Header, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, UploadFile, File, Header, Request, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -56,6 +57,51 @@ def _idempotency_key(body_key: Optional[str], header_key: Optional[str], payload
     if header_key:
         return header_key
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
+
+
+# ---------- Auth (single-operator session) ----------
+
+class LoginRequest(BaseModel):
+    api_key: str = ""
+
+
+@router.post("/auth/login")
+def auth_login(payload: LoginRequest, response: Response):
+    from backend.app.core import auth as authmod
+    if not (settings.API_KEY or "").strip():
+        # Development-open mode: no credential to check, no cookie needed.
+        return {"authenticated": True, "dev_open": True}
+    if not authmod.api_key_matches(payload.api_key or ""):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    token = authmod.make_session_token()
+    response.set_cookie(
+        key=authmod.COOKIE_NAME, value=token,
+        max_age=authmod.session_ttl_seconds(), path="/",
+        secure=True, httponly=True, samesite="none",
+    )
+    return {"authenticated": True, "csrf_token": authmod.csrf_token_for(token)}
+
+
+@router.post("/auth/logout")
+def auth_logout(response: Response):
+    from backend.app.core import auth as authmod
+    response.delete_cookie(
+        key=authmod.COOKIE_NAME, path="/",
+        secure=True, httponly=True, samesite="none",
+    )
+    return {"authenticated": False}
+
+
+@router.get("/auth/me")
+def auth_me(request: Request):
+    from backend.app.core import auth as authmod
+    if not (settings.API_KEY or "").strip():
+        return {"authenticated": True, "dev_open": True}
+    token = request.cookies.get(authmod.COOKIE_NAME, "")
+    claims = authmod.verify_session_token(token) if token else None
+    if not claims:
+        return {"authenticated": False}
+    return {"authenticated": True, "csrf_token": authmod.csrf_token_for(token)}
 
 
 # ---------- Sources ----------

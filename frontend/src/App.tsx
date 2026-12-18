@@ -12,6 +12,8 @@ import Jobs from './pages/Jobs'
 import LiveAnalysis from './pages/LiveAnalysis'
 import Benchmarks from './pages/Benchmarks'
 import Audit from './pages/Audit'
+import { AuthProvider, useAuth } from './hooks/useAuth'
+import AuthGate from './components/AuthGate'
 
 const primaryLinks = [
   { to: '/dashboard', label: 'Overview' },
@@ -39,11 +41,12 @@ function linkCls(isActive: boolean) {
   ].join(' ')
 }
 
-export default function App() {
+function Shell() {
   const [open, setOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const location = useLocation()
   const isLanding = location.pathname === '/'
+  const { state: authState, devOpen, logout } = useAuth()
   const mobileRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -127,6 +130,15 @@ export default function App() {
             </div>
 
             <div className="ml-auto hidden shrink-0 items-center gap-2 lg:flex">
+              {authState === 'authenticated' && !devOpen && (
+                <button
+                  type="button"
+                  onClick={() => { void logout() }}
+                  className="sg-btn border border-line bg-transparent px-4 py-2 text-[13px] text-fog hover:bg-white/5 hover:text-white"
+                >
+                  Sign out
+                </button>
+              )}
               <Link
                 to="/live"
                 className="sg-btn border border-line bg-transparent px-4 py-2 text-[13px] text-fog hover:bg-white/5 hover:text-white hover:border-white/20"
@@ -189,19 +201,27 @@ export default function App() {
         <div data-page className={isLanding ? '' : 'container pb-20 pt-6'}>
           <Routes>
             <Route path="/" element={<Landing />} />
-            <Route path="/dashboard" element={<Dashboard />} />
-            <Route path="/live" element={<LiveAnalysis />} />
+            <Route path="/dashboard" element={<AuthGate><Dashboard /></AuthGate>} />
+            <Route path="/live" element={<AuthGate><LiveAnalysis /></AuthGate>} />
             <Route path="/benchmarks" element={<Benchmarks />} />
-            <Route path="/records" element={<Records />} />
-            <Route path="/matching" element={<Matching />} />
-            <Route path="/conflicts" element={<Conflicts />} />
-            <Route path="/sources" element={<Sources />} />
-            <Route path="/jobs" element={<Jobs />} />
-            <Route path="/audit" element={<Audit />} />
+            <Route path="/records" element={<AuthGate><Records /></AuthGate>} />
+            <Route path="/matching" element={<AuthGate><Matching /></AuthGate>} />
+            <Route path="/conflicts" element={<AuthGate><Conflicts /></AuthGate>} />
+            <Route path="/sources" element={<AuthGate><Sources /></AuthGate>} />
+            <Route path="/jobs" element={<AuthGate><Jobs /></AuthGate>} />
+            <Route path="/audit" element={<AuthGate><Audit /></AuthGate>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </div>
       </main>
     </div>
+  )
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <Shell />
+    </AuthProvider>
   )
 }

@@ -67,7 +67,10 @@ def test_04_development_fallback_preserved(monkeypatch):
 def test_05_frontend_api_contract():
     src = open("frontend/src/services/api-client.ts").read()
     assert "VITE_API_URL" in src and "'/api'" in src
-    for banned in ("SECRET_KEY", "API_KEY", "X-API-Key", "DATABASE_URL", "password", "token"):
+    # "token" is no longer banned: the client now legitimately carries the
+    # in-memory CSRF token (derived from the session, not a credential).
+    # Actual secrets/credentials remain banned from the frontend bundle.
+    for banned in ("SECRET_KEY", "API_KEY", "X-API-Key", "DATABASE_URL", "password"):
         assert banned not in src, banned
 
 
