@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from backend.app.main import app
 from backend.app.db.database import SessionLocal
-from backend.app.db.models import ConflictModel, MatchModel, SourceModel, SyncJobModel, AuditLogModel
+from backend.app.db.models import ConflictModel, MatchModel, RecordModel, SourceModel, SyncJobModel, AuditLogModel
 
 DSN = "postgresql://postgres@127.0.0.1:55432/syncguard_target"
 os.environ["SYNCGUARD_PG_TARGET"] = DSN
@@ -112,8 +112,19 @@ def _resolved_pg(c, tag):
                    headers={"Idempotency-Key": jkey})
         assert r.status_code == 202, r.text
         jid = r.json()["job_id"]
-        m = db.query(MatchModel).filter(MatchModel.entity_group_id == f"job-{jid}").first()
-        assert m is not None
+        candidates = db.query(MatchModel).filter(MatchModel.entity_group_id == f"job-{jid}").all()
+        assert candidates
+        # Batch 1.1 (CI): select the shared-record pair deterministically.
+        # Match ordering changed when upload normalization started executing,
+        # so an unordered first() may pick a unique-record pair whose
+        # record_b is not the seeded PG target key (RecordMissingError).
+        m = candidates[0]
+        for cand in candidates:
+            ra = db.query(RecordModel).filter(RecordModel.id == cand.record_a_id).first()
+            rb = db.query(RecordModel).filter(RecordModel.id == cand.record_b_id).first()
+            if ra and rb and ra.source_record_id == rb.source_record_id:
+                m = cand
+                break
         cm = ConflictModel(record_a_id=m.record_a_id, record_b_id=m.record_b_id, match_id=m.id,
                            confidence=m.confidence,
                            conflicting_fields=[{"field_name": "email",

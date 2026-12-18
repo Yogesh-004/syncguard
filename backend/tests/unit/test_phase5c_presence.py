@@ -199,12 +199,20 @@ def test_22_unknown_cannot_trigger_action():
 
 
 def test_no_presence_write_routes():
+    # Batch 1.1 (CI): assert against the served OpenAPI contract instead of
+    # app.routes internals, whose representation varies across FastAPI/
+    # Starlette versions (routes themselves work over HTTP in every env).
     from backend.app.main import app
-    write = [r for r in app.routes if getattr(r, "path", "").startswith("/presence")
-             and set(getattr(r, "methods", set())) - {"GET"}]
-    assert not write, [ (r.path, r.methods) for r in write ]
-    get_paths = sorted(r.path for r in app.routes if getattr(r, "path", "").startswith("/presence"))
-    assert "/presence/observations" in get_paths and "/presence/summary" in get_paths
+    from fastapi.testclient import TestClient
+    with TestClient(app) as c:
+        paths = c.get("/openapi.json").json()["paths"]
+    methods = {"get", "post", "put", "patch", "delete", "options", "head", "trace"}
+    for p in ("/presence/observations", "/presence/summary"):
+        assert p in paths, p
+        assert {m for m in paths[p] if m in methods} == {"get"}, (p, paths[p])
+    for p, ops in paths.items():
+        if p.startswith("/presence"):
+            assert {m for m in ops if m in methods} <= {"get"}, (p, ops)
 
 
 # ---------- 23-25: persistence ----------

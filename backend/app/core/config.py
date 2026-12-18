@@ -6,10 +6,16 @@ from pydantic import field_validator
 
 
 def normalize_database_url(url: str) -> str:
-    """Accept Heroku/Render-style postgres:// URLs (SQLAlchemy 2.0 requires
-    the postgresql:// scheme). Pure string normalization, tested directly."""
+    """Accept Heroku/Render-style postgres:// URLs and pin the psycopg2
+    driver explicitly. SQLAlchemy >= 2.1 defaults bare postgresql:// to the
+    psycopg (v3) dialect, which this app does not depend on (it ships
+    psycopg2-binary); the explicit driver keeps every environment on the
+    driver the code is built and tested against. Pure string normalization,
+    tested directly."""
     if url.startswith("postgres://"):
-        return "postgresql://" + url[len("postgres://"):]
+        return "postgresql+psycopg2://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url[len("postgresql://"):]
     return url
 
 

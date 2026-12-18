@@ -11,7 +11,7 @@ import pytest
 def test_01_database_url_honored_from_env(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://u@host:5432/db?sslmode=require")
     from backend.app.core.config import Settings
-    assert Settings().DATABASE_URL == "postgresql://u@host:5432/db?sslmode=require"
+    assert Settings().DATABASE_URL == "postgresql+psycopg2://u@host:5432/db?sslmode=require"
 
 
 def test_02_driver_and_pool_standard():
@@ -43,13 +43,16 @@ def test_04_no_session_level_db_options_in_production_path():
 
 def test_05_clean_room_model_load():
     import subprocess
+    import tempfile
+    from pathlib import Path
+    root = str(Path(__file__).resolve().parents[3])
     r = subprocess.run(
         ["python", "-c",
-         "import sys; sys.path.insert(0, 'D:/01_Projects/Syncguard');"
+         f"import sys; sys.path.insert(0, {root!r});"
          "import logging; logging.disable(logging.CRITICAL);"
          "from backend.app.services import model_service as ms;"
          "ms.load_model(); assert ms.get_model_version() == '1.0.0'; print('ok')"],
-        cwd="C:/Windows/Temp", capture_output=True, text=True, timeout=120)
+        cwd=tempfile.gettempdir(), capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr[-1500:]
     assert "ok" in r.stdout
 
