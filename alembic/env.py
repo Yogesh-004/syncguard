@@ -11,7 +11,11 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+# ConfigParser interpolation treats % specially: URL-encoded passwords
+# (e.g. %40 for @) would raise "invalid interpolation syntax" on set.
+# Escape % as %% so get_main_option()/engine_from_config read back the
+# original URL unchanged.
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 target_metadata = Base.metadata
 
 
