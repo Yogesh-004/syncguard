@@ -1,8 +1,11 @@
 """Phase 8B — pre-containerization implementation tests (config, no behavior change)."""
 import os
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_01_port_defaults_8000(monkeypatch):
@@ -29,7 +32,7 @@ def _restore_init_db_globals(saved):
 
 def _breaking_engine():
     from sqlalchemy import create_engine
-    return create_engine("postgresql://postgres@127.0.0.1:55999/syncguard_nowhere",
+    return create_engine("postgresql+psycopg2://postgres@127.0.0.1:55999/syncguard_nowhere",
                          connect_args={"connect_timeout": 2})
 
 
@@ -110,7 +113,7 @@ def test_09_migration_chain_linear():
     import importlib.util
     mods = {}
     for rev in ("001_initial", "002_phase3_sync", "003_phase45_decision", "004_phase5c_presence"):
-        path = f"D:/01_Projects/Syncguard/alembic/versions/{rev}.py"
+        path = str(_REPO_ROOT / "alembic" / "versions" / f"{rev}.py")
         spec = importlib.util.spec_from_file_location(f"mig_{rev}", path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
@@ -134,13 +137,17 @@ def test_10_fresh_pg_migration_matches_metadata():
     admin.close()
     try:
         env = dict(os.environ, DATABASE_URL="postgresql://postgres@127.0.0.1:55432/syncguard_8btest")
-        r = subprocess.run(["python", "-m", "alembic", "upgrade", "head"], cwd="D:/01_Projects/Syncguard",
+        import shutil
+        # `python -m alembic` cannot work (alembic has no __main__, and the
+        # repo's own alembic/ directory shadows the package from repo root);
+        # use the console script pip installs.
+        r = subprocess.run([shutil.which("alembic") or "alembic", "upgrade", "head"], cwd=str(_REPO_ROOT),
                            env=env, capture_output=True, text=True, timeout=120)
         assert r.returncode == 0, r.stderr[-2000:]
         from sqlalchemy import inspect, create_engine
         from backend.app.db.database import Base
         import backend.app.db.models  # noqa: F401
-        eng = create_engine("postgresql://postgres@127.0.0.1:55432/syncguard_8btest")
+        eng = create_engine("postgresql+psycopg2://postgres@127.0.0.1:55432/syncguard_8btest")
         try:
             insp = inspect(eng)
             db_tables = set(insp.get_table_names())

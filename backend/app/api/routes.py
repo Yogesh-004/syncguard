@@ -1,9 +1,16 @@
 """FastAPI route definitions — spec-compliant + backward compatible."""
 import hashlib
+import http.client
+import ipaddress
+import json
 import os
 import re
+import socket
+import ssl
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urljoin, urlparse
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile, File, Header, Request, status
 from fastapi.responses import JSONResponse
@@ -20,6 +27,7 @@ from backend.app.schemas.jobs import JobCreate, Job, JobStatusResponse
 from backend.app.schemas.sources import Schema, SchemaDriftReport
 from backend.app.schemas.base import StatusEnum, PaginatedResponse
 from backend.app.services.matching import MatchingEngine
+from backend.app.services.normalization import normalize_record
 from backend.app.services.reconciliation import ReconciliationEngine
 from backend.app.services.schema_analyzer import SchemaAnalyzer
 from backend.app.services.audit import AuditService
@@ -169,11 +177,14 @@ async def upload_file(
     count = 0
     for idx, rec in enumerate(records_data):
         rid = rec.get("rec_id") or rec.get("id") or rec.get("customer_id") or f"live-{idx}"
-        nd = {}
         try:
             nd = normalize_record(rec)
-        except:
-            nd = rec
+        except Exception as exc:
+            # Batch 1: normalization failure must not silently store raw records
+            # as if normalized. Fail the upload with a safe generic error.
+            logger.error("NORMALIZATION_FAILED", source_id=src.id, record_index=idx, error_type=type(exc).__name__)
+            db.rollback()
+            raise HTTPException(status_code=422, detail="Record normalization failed")
         rm = RecordModel(source_id=src.id, source_record_id=str(rid), data=rec, raw_data=rec, normalized_data=nd)
         db.add(rm)
         count += 1
@@ -305,21 +316,28 @@ def _run_reconciliation_inline(job_id: int, source_ids: list, model_version: str
             matches = evaluated["kept"]
             nomatch = evaluated["nomatch_sample"]
             # persist matches with dedupe (same pair + job → skip); verdict columns filled
+            # Batch 1: persist the COMPLETE kept set (no [:100] cap). Response
+            # pagination lives in GET /matches; persistence must not truncate.
+            # Preload this job's existing pairs once instead of a query per match.
+            existing_pairs = {}
+            for _em in db.query(MatchModel).filter(MatchModel.entity_group_id == f"job-{model.id}").all():
+                existing_pairs[(_em.record_a_id, _em.record_b_id)] = _em
             persisted = []
-            for m in matches[:100]:
+            for m in matches:
                 decision = (m.evidence or {}).get("decision") or _model_service.decide(m.confidence, th_match, th_poss)
                 ev = dict(m.evidence or {})
                 ev["decision"] = decision
                 ev["model_version"] = model_version
                 ev["job_id"] = model.id
                 a, b = (m.record_a_id, m.record_b_id) if m.record_a_id < m.record_b_id else (m.record_b_id, m.record_a_id)
-                dup = db.query(MatchModel).filter(MatchModel.record_a_id == a, MatchModel.record_b_id == b, MatchModel.entity_group_id == f"job-{model.id}").first()
+                dup = existing_pairs.get((a, b))
                 if dup:
                     persisted.append(dup)
                     continue
                 mm = MatchModel(record_a_id=a, record_b_id=b, confidence=m.confidence, match_method="ml", matched_fields=m.matched_fields, evidence=ev, entity_group_id=f"job-{model.id}",
                                 final_confidence=m.confidence, risk=ev.get("risk"), auto_resolvable=bool(ev.get("auto_resolvable")), recommendation=ev.get("recommendation"))
                 db.add(mm)
+                existing_pairs[(a, b)] = mm
                 persisted.append(mm)
                 db.add(AuditLogModel(action="MATCH_CREATED", entity_type="match", entity_id=None,
                                      job_id=model.id,
@@ -331,11 +349,12 @@ def _run_reconciliation_inline(job_id: int, source_ids: list, model_version: str
                 ev["model_version"] = model_version
                 ev["job_id"] = model.id
                 a, b = (m.record_a_id, m.record_b_id) if m.record_a_id < m.record_b_id else (m.record_b_id, m.record_a_id)
-                dup = db.query(MatchModel).filter(MatchModel.record_a_id == a, MatchModel.record_b_id == b, MatchModel.entity_group_id == f"job-{model.id}").first()
-                if dup:
+                if (a, b) in existing_pairs:
                     continue
-                db.add(MatchModel(record_a_id=a, record_b_id=b, confidence=m.confidence, match_method="ml", matched_fields=m.matched_fields, evidence=ev, entity_group_id=f"job-{model.id}",
-                                  final_confidence=m.confidence, risk=ev.get("risk"), auto_resolvable=False, recommendation=ev.get("recommendation")))
+                _nm = MatchModel(record_a_id=a, record_b_id=b, confidence=m.confidence, match_method="ml", matched_fields=m.matched_fields, evidence=ev, entity_group_id=f"job-{model.id}",
+                                  final_confidence=m.confidence, risk=ev.get("risk"), auto_resolvable=False, recommendation=ev.get("recommendation"))
+                db.add(_nm)
+                existing_pairs[(a, b)] = _nm
                 db.add(AuditLogModel(action="MATCH_CREATED", entity_type="match", entity_id=None,
                                      job_id=model.id,
                                      details={"job_id": model.id, "record_a_id": a, "record_b_id": b, "decision": "NO_MATCH", "confidence": m.confidence, "sampled": True}))
@@ -348,7 +367,7 @@ def _run_reconciliation_inline(job_id: int, source_ids: list, model_version: str
             # field-level conflicts for MATCH and POSSIBLE_MATCH tiers (NO_MATCH excluded);
             # POSSIBLE pairs carry disagreements that need human review — hiding them would lose reviewability
             n_conf = 0
-            for m, mm in zip(matches[:100], persisted):
+            for m, mm in zip(matches, persisted):
                 decision = (m.evidence or {}).get("decision", "")
                 if decision not in ("MATCH", "POSSIBLE_MATCH"):
                     continue
@@ -535,13 +554,26 @@ def get_job_results(job_id: int, db: Session = Depends(get_db)):
     n_poss = sum(1 for x in matches if (x.evidence or {}).get("decision") == "POSSIBLE_MATCH")
     n_no = sum(1 for x in matches if (x.evidence or {}).get("decision") == "NO_MATCH")
     n = m.processed_records or m.total_records or 0
+    # Batch 1: counts above are over the complete persisted set. "unmatched" is
+    # derived from persisted pairs (records appearing in no MATCH/POSSIBLE_MATCH
+    # pair), not arithmetic on a capped count. The embedded list stays bounded
+    # at 100 for response size; totals describe the full persisted set and
+    # GET /matches paginates the remainder.
+    _involved = set()
+    for x in matches:
+        if (x.evidence or {}).get("decision") in ("MATCH", "POSSIBLE_MATCH"):
+            _involved.add(x.record_a_id)
+            _involved.add(x.record_b_id)
     return {
         "job_id": job_id, "mode": "live", "model_version": _ms3.get_model_version(),
         "thresholds": {"MATCH": settings.MATCH_THRESHOLD, "POSSIBLE_MATCH": settings.POSSIBLE_MATCH_THRESHOLD},
         "status": m.status, "records_processed": n,
         "matches_found": n_match, "possible_matches": n_poss, "nomatch_sampled": n_no,
         "evaluated_pairs": n * (n - 1) // 2 if n else 0,
-        "unmatched": max(0, n - 2 * n_match),
+        "unmatched": max(0, n - len(_involved)),
+        "matches_total": len(matches),
+        "matches_returned": min(100, len(matches)),
+        "matches_truncated": len(matches) > 100,
         "matches": [{"id": x.id, "record_a_id": x.record_a_id, "record_b_id": x.record_b_id, "confidence": x.confidence, "decision": (x.evidence or {}).get("decision"), "evidence": x.evidence} for x in matches[:100]],
         "conflicts": len(conflicts),
     }
@@ -1109,18 +1141,167 @@ def get_audit_legacy(limit: int = Query(100, ge=1, le=1000)):
     return audit.get_logs(limit=limit)
 
 
-# ---------- Connectors validate ----------
+# ---------- Connectors validate (Batch 1: secure by default) ----------
+# Arbitrary paths/URLs from untrusted requests are never honoured. File
+# validation requires CONNECTOR_FILE_DIR (basename-only files directly inside
+# it). REST validation requires CONNECTOR_REST_ALLOWED_HOSTS (exact hostnames);
+# every hop is re-validated, resolved IPs must be global, and the TCP/TLS
+# connection is pinned to a validated IP (DNS-rebinding resistant). Unset
+# configuration disables the corresponding surface (403). Error responses are
+# generic: no paths, IPs, or upstream details are reflected.
+
+_CONNECTOR_MAX_BYTES = 5 * 1024 * 1024
+_CONNECTOR_TIMEOUT = 5
+_CONNECTOR_MAX_REDIRECTS = 3
+
+
+def _validate_connector_file(source: str, suffix: str) -> str:
+    base = (os.getenv("CONNECTOR_FILE_DIR") or "").strip()
+    if not base:
+        raise HTTPException(status_code=403, detail="File connector validation is not configured")
+    if (not source or "://" in source or "\x00" in source or ":" in source
+            or "/" in source or "\\" in source or os.path.isabs(source)
+            or source.strip() in ("", ".", "..")
+            or not source.lower().endswith(suffix)):
+        raise HTTPException(status_code=400, detail="Invalid connector source")
+    base_real = Path(base).resolve()
+    if not base_real.is_dir():
+        raise HTTPException(status_code=403, detail="File connector validation is not configured")
+    candidate = (base_real / source).resolve()
+    if candidate.parent != base_real or candidate.suffix.lower() != suffix:
+        raise HTTPException(status_code=400, detail="Invalid connector source")
+    try:
+        if not candidate.is_file() or candidate.stat().st_size > _CONNECTOR_MAX_BYTES:
+            raise HTTPException(status_code=400, detail="Invalid connector source")
+    except HTTPException:
+        raise
+    except OSError:
+        raise HTTPException(status_code=400, detail="Invalid connector source")
+    return str(candidate)
+
+
+def _connector_rest_allowed_hosts() -> List[str]:
+    raw = os.getenv("CONNECTOR_REST_ALLOWED_HOSTS") or ""
+    return [h.strip().lower() for h in raw.split(",") if h.strip()]
+
+
+def _resolve_public_ips(host: str, port: int) -> List[str]:
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError, OSError):
+        raise HTTPException(status_code=400, detail="Invalid connector destination")
+    ips: List[str] = []
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid connector destination")
+        if (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified or not ip.is_global):
+            raise HTTPException(status_code=400, detail="Connector destination is not allowed")
+        if ip_str not in ips:
+            ips.append(ip_str)
+    if not ips:
+        raise HTTPException(status_code=400, detail="Invalid connector destination")
+    return ips
+
+
+def _pinned_get(scheme: str, host: str, port: int, path_q: str, ips: List[str]):
+    """GET via a preconnected socket to a validated IP. TLS verifies against
+    the original hostname (SNI/cert), so a DNS flip between validation and
+    connect cannot redirect the request to a different address."""
+    for ip in ips:
+        conn = None
+        try:
+            sock = socket.create_connection((ip, port), timeout=_CONNECTOR_TIMEOUT)
+            if scheme == "https":
+                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+            conn = http.client.HTTPConnection(host, port, timeout=_CONNECTOR_TIMEOUT)
+            conn.sock = sock
+            conn.request("GET", path_q, headers={"Accept": "application/json", "Connection": "close"})
+            resp = conn.getresponse()
+            body = resp.read(_CONNECTOR_MAX_BYTES + 1)
+            if len(body) > _CONNECTOR_MAX_BYTES:
+                raise HTTPException(status_code=413, detail="Connector response too large")
+            return resp.status, resp.getheader("Location"), body
+        except HTTPException:
+            raise
+        except (OSError, ssl.SSLError, http.client.HTTPException):
+            continue
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    raise HTTPException(status_code=422, detail="Connector destination could not be read")
+
+
+def _fetch_rest_validated(url: str):
+    current = url
+    for hop in range(_CONNECTOR_MAX_REDIRECTS + 1):
+        try:
+            parsed = urlparse(current)
+            scheme = (parsed.scheme or "").lower()
+            host = (parsed.hostname or "").lower()
+            port = parsed.port
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid connector destination")
+        if scheme not in ("http", "https") or not host or parsed.username or parsed.password:
+            raise HTTPException(status_code=400, detail="Invalid connector destination")
+        default_port = 443 if scheme == "https" else 80
+        port = port or default_port
+        if port != default_port:
+            raise HTTPException(status_code=400, detail="Connector destination is not allowed")
+        allowed = _connector_rest_allowed_hosts()
+        if not allowed:
+            raise HTTPException(status_code=403, detail="REST connector validation is not configured")
+        if host not in allowed:
+            raise HTTPException(status_code=400, detail="Connector destination is not allowed")
+        ips = _resolve_public_ips(host, port)
+        path_q = parsed.path or "/"
+        if parsed.query:
+            path_q += "?" + parsed.query
+        status_code, location, body = _pinned_get(scheme, host, port, path_q, ips)
+        if status_code in (301, 302, 303, 307, 308):
+            if not location or hop == _CONNECTOR_MAX_REDIRECTS:
+                raise HTTPException(status_code=400, detail="Invalid connector destination")
+            current = urljoin(current, location)
+            continue
+        return status_code, body
+    raise HTTPException(status_code=400, detail="Invalid connector destination")
+
 
 @router.get("/connectors/csv/validate")
 def validate_csv(source: str):
-    return CSVConnector().validate(source)
+    resolved = _validate_connector_file(source, ".csv")
+    try:
+        return CSVConnector().validate(resolved)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=422, detail="Source could not be validated")
 
 
 @router.get("/connectors/json/validate")
 def validate_json(source: str):
-    return JSONConnector().validate(source)
+    resolved = _validate_connector_file(source, ".json")
+    try:
+        return JSONConnector().validate(resolved)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=422, detail="Source could not be validated")
 
 
 @router.get("/connectors/rest/validate")
 def validate_rest(endpoint: str):
-    return RESTConnector().validate(endpoint)
+    status_code, body = _fetch_rest_validated(endpoint)
+    if status_code != 200:
+        raise HTTPException(status_code=422, detail="Connector destination could not be validated")
+    try:
+        data = json.loads(body.decode("utf-8")) if body else None
+    except Exception:
+        raise HTTPException(status_code=422, detail="Connector destination could not be validated")
+    return RESTConnector().validate_data(data)

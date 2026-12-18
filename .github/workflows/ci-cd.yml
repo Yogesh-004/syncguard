@@ -2,7 +2,7 @@ name: CI/CD
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
     branches: [main]
 
@@ -32,14 +32,35 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      # Controlled PostgreSQL target for the Phase 6B/6C real-write tests,
+      # which hardcode 127.0.0.1:55432/syncguard_target (trust auth: the test
+      # DSN carries no password). Without this service those tests fail/skip
+      # instead of validating the version-guarded write path.
+      pg-target:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: syncguard_target
+        ports:
+          - 55432:5432
+        # Explicit readiness check against the exact database the Phase 6B
+        # tests use (their DSN hardcodes 127.0.0.1:55432/syncguard_target);
+        # started services must pass this before the test step runs.
+        options: >-
+          --health-cmd "pg_isready -U postgres -d syncguard_target"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # backend/requirements.txt already contains pytest/pytest-asyncio/httpx;
+      # there is no [dev] extra (the previous `[dev]` line was invalid pip
+      # syntax and failed the job before any test ran).
       - run: pip install -r backend/requirements.txt
-      - run: pip install -r backend/requirements.txt[dev]
       - name: Run tests
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/syncguard
@@ -54,23 +75,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build Docker image
         run: docker build -t syncguard:${{ github.sha }} .
-      - name: Push to registry
-        run: echo "Push to registry here"
+      # Genuine image validation (replaces the previous echo-only "push"
+      # step, which reported success while publishing nothing): the built
+      # image must import the application successfully.
+      - name: Smoke-check built image imports the application
+        run: docker run --rm -e DATABASE_URL=sqlite:///./smoke.db syncguard:${{ github.sha }} python -c "from backend.app.main import app; print(app.title)"
 
-  deploy-render:
-    needs: build
-    runs-on: ubuntu-latest
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-      - name: Deploy to Render
-        run: echo "Deploying to Render..."
-
-  deploy-frontend:
-    needs: build
-    runs-on: ubuntu-latest
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-      - name: Deploy to Cloudflare Pages
-        run: echo "Deploying to Cloudflare Pages..."
+  # Deployment is intentionally NOT automated here. The previous
+  # deploy-render/deploy-frontend jobs only echoed success text and deployed
+  # nothing. Real deploy jobs require Render/Vercel credentials and explicit
+  # approval (see Batch 1 report); they must not be re-added as echo stubs.

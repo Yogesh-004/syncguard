@@ -6,6 +6,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 # Override database URL before any app imports
 os.environ["DATABASE_URL"] = "sqlite:///./test.db"
 os.environ["DEMO_MODE"] = "true"
+# Batch 1: keep the suite hermetic. Without this, a developer .env containing
+# API_KEY (injected via pydantic-settings env_file) makes every TestClient
+# call return 401 locally while CI (no .env) stays green.
+os.environ["API_KEY"] = ""
+os.environ["ENV"] = "test"
 
 import pytest
 from backend.app.core.config import settings
