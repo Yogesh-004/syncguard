@@ -7,12 +7,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from backend.app.core.config import settings, require_production_secrets
+from backend.app.core import auth as authmod
 from backend.app.core.logging import logger
 from backend.app.db.database import init_db
 from backend.app.api.routes import router as api_router
 
 
-PUBLIC_PATHS = {"/", "/health", "/readyz", "/docs", "/openapi.json", "/redoc"}
+PUBLIC_PATHS = {"/", "/health", "/readyz", "/auth/login", "/auth/me"}
 
 
 def _api_key_configured() -> str:
@@ -70,19 +71,43 @@ async def add_request_id(request: Request, call_next):
 
 
 @app.middleware("http")
-async def require_api_key(request: Request, call_next):
-    """Application-level API-key boundary (not enterprise identity management).
+async def require_auth(request: Request, call_next):
+    """Single-operator boundary (not enterprise identity management).
 
-    Enforced server-side whenever API_KEY is configured. Unset key means
-    development-open mode (logged at startup). Docs/health stay public.
+    Enforced server-side whenever API_KEY is configured; unset key means
+    development-open mode (logged at startup). Accepts either the
+    X-API-Key header (scripts/tests) or a valid signed session cookie
+    (browser). Cookie-authenticated mutations additionally require the
+    CSRF header and an allowed Origin (the cookie is SameSite=None for
+    the cross-site Vercel->Render topology, so it is an ambient
+    credential). Docs/OpenAPI are gated whenever a key is configured.
     """
-    import hmac
     expected = _api_key_configured()
-    if expected and request.url.path not in PUBLIC_PATHS:
-        provided = request.headers.get("X-API-Key", "")
-        if not provided or not hmac.compare_digest(provided, expected):
-            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
-    return await call_next(request)
+    if not expected:
+        return await call_next(request)
+    if request.method == "OPTIONS":
+        # CORS preflight carries no credentials by design; let the CORS
+        # middleware (inside this one) answer it. Auth still applies to
+        # the actual request that follows.
+        return await call_next(request)
+    if request.url.path in PUBLIC_PATHS:
+        return await call_next(request)
+    presented = request.headers.get("X-API-Key", "")
+    if presented and authmod.api_key_matches(presented):
+        return await call_next(request)
+    token = request.cookies.get(authmod.COOKIE_NAME, "")
+    claims = authmod.verify_session_token(token) if token else None
+    if claims:
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            origin = request.headers.get("Origin", "")
+            if not origin:
+                return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
+            if "*" not in origins and origin not in origins:
+                return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
+            if not authmod.verify_csrf(token, request.headers.get("X-CSRF-Token", "")):
+                return JSONResponse(status_code=403, content={"detail": "CSRF validation failed"})
+        return await call_next(request)
+    return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
 
 
 @app.exception_handler(Exception)
