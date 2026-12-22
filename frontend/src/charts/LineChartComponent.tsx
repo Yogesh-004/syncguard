@@ -6,14 +6,14 @@ interface Props {
   color?: string;
 }
 
-export default function LineChartComponent({ data, dataKey, color = '#3b82f6' }: Props) {
+export default function LineChartComponent({ data, dataKey, color = '#5b93ff' }: Props) {
   return (
     <ResponsiveContainer width="100%" height={300}>
       <LineChart data={data}>
-        <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-        <XAxis dataKey="label" stroke="#94a3b8" />
-        <YAxis stroke="#94a3b8" />
-        <Tooltip contentStyle={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 0 }} />
+        <CartesianGrid strokeDasharray="3 3" stroke="rgb(148 178 232 / 0.16)" vertical={false} />
+        <XAxis dataKey="label" stroke="#a9bcd8" fontSize={12} tickLine={false} axisLine={{ stroke: 'rgb(148 178 232 / 0.3)' }} />
+        <YAxis stroke="#a9bcd8" fontSize={12} tickLine={false} axisLine={false} />
+        <Tooltip contentStyle={{ background: '#101c30', border: '1px solid rgb(148 178 232 / 0.3)', borderRadius: '10px', fontSize: '12px' }} />
         <Line type="monotone" dataKey={dataKey} stroke={color} strokeWidth={2} dot={{ fill: color }} />
       </LineChart>
     </ResponsiveContainer>
