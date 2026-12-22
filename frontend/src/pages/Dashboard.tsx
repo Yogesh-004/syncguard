@@ -1,27 +1,34 @@
 import { useEffect, useState } from 'react'
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts'
+import { Link } from 'react-router-dom'
+import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { ArrowRight } from '@phosphor-icons/react'
 import { GsapReveal } from '../components/Gsap'
 import api from '../services/api-client'
+import { Badge, EmptyState, PageHeader, StatCard, statusTone } from '../components/ui'
 
-function Stat({ title, value, color }: { title: string; value: any; color: string }) {
-  return (
-    <div className="sg-card p-4 transition-colors duration-300 hover:border-accent">
-      <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-fog">{title}</div>
-      <div className="tnum mt-1.5 text-[28px] font-extrabold" style={{ color }}>{value}</div>
-    </div>
-  )
+const chartTooltip = {
+  contentStyle: {
+    background: '#101c30',
+    border: '1px solid rgb(148 178 232 / 0.3)',
+    borderRadius: '10px',
+    boxShadow: '0 16px 40px -12px rgb(0 0 0 / 0.7)',
+    color: '#f2f6ff',
+    fontSize: '12px',
+  },
 }
 
 export default function Dashboard() {
-  const [demo, setDemo] = useState<any>(null)
   const [live, setLive] = useState<any>({})
   const [recon, setRecon] = useState<any>(null)
   const [health, setHealth] = useState<any>(null)
+  const [sources, setSources] = useState<any[]>([])
+  const [recentJobs, setRecentJobs] = useState<any[]>([])
+  const [loading, setLoading] = useState(true)
 
-  useEffect(() => {
-    fetch('/demo.json').then(r => r.json()).then(setDemo).catch(() => {})
-    api.get('/health').then(r => setHealth(r.data)).catch(() => {})
-    ;(async () => {
+  async function load() {
+    setLoading(true)
+    api.get('/health').then((r) => setHealth(r.data)).catch(() => setHealth(null))
+    try {
       let activeLive = typeof window !== 'undefined' ? localStorage.getItem('activeLiveSourceId') : null
       if (!activeLive) {
         try {
@@ -35,117 +42,216 @@ export default function Dashboard() {
       const jobsQ = activeLive ? `/jobs?source_id=${activeLive}` : '/jobs'
       const statsQ = activeLive ? `/stats/summary?source_id=${activeLive}` : '/stats/summary'
       const results = await Promise.allSettled([api.get(recQ), api.get(confQ), api.get(jobsQ), api.get('/schemas'), api.get('/sources'), api.get(statsQ)])
-      const [rec, conf, jobs, schemas, sources, stats] = results.map((r: any) => r.status === 'fulfilled' ? (r as any).value.data : null)
+      const [rec, conf, jobs, schemas, srcs, stats] = results.map((r: any) => r.status === 'fulfilled' ? (r as any).value.data : null)
       setLive({
-        records: rec?.total ?? rec?.length ?? 0,
-        conflicts: Array.isArray(conf) ? conf.length : conf?.total ?? 0,
-        jobs: jobs?.total ?? jobs?.items?.length ?? 0,
-        schemas: Array.isArray(schemas) ? schemas.length : schemas?.length ?? 0,
-        sources: Array.isArray(sources) ? sources.length : sources?.length ?? 0,
+        records: rec?.total ?? rec?.length ?? null,
+        conflicts: Array.isArray(conf) ? conf.length : conf?.total ?? null,
+        jobs: jobs?.total ?? jobs?.items?.length ?? null,
+        schemas: Array.isArray(schemas) ? schemas.length : schemas?.length ?? null,
+        sources: Array.isArray(srcs) ? srcs.length : srcs?.length ?? null,
       })
+      setSources(Array.isArray(srcs) ? srcs : srcs?.items || [])
+      setRecentJobs(Array.isArray(jobs) ? jobs : jobs?.items || [])
       if (stats) setRecon(stats)
-    })()
-  }, [])
+    } finally {
+      setLoading(false)
+    }
+  }
 
-  const d = demo || { systems_monitored: 3, records_processed: 0, matches: 3, conflicts: 3, auto_resolvable: 1, schema_changes: 2, failed_sync_jobs: 1, reconciliation_health: 94.2, confidence_distribution: [{ name: 'High', value: 1 }, { name: 'Medium', value: 2 }, { name: 'Low', value: 0 }], match_rate: 86.4, conflict_rate: 5.3, resolution_rate: 68.1 }
-  const records = live.records ?? d.records_processed
-  const conflicts = live.conflicts ?? d.conflicts
-  const sourcesCount = live.sources || d.systems_monitored
-  const COLORS = ['#22c55e', '#3b82f6', '#f59e0b']
+  useEffect(() => { load() }, [])
+
+  const dash = (v: any) => (loading && v === null ? '—' : v ?? '—')
+  const distribution = recon
+    ? [
+        { name: 'MATCH', value: recon.matches ?? 0 },
+        { name: 'POSSIBLE', value: recon.possible ?? 0 },
+        { name: 'NO MATCH', value: recon.nomatch ?? 0 },
+      ]
+    : []
+  const outcomes = recon
+    ? [
+        { name: 'Resolved', value: recon.resolved ?? 0 },
+        { name: 'Rejected', value: recon.rejected ?? 0 },
+        { name: 'Deferred', value: recon.deferred ?? 0 },
+        { name: 'Sync OK', value: recon.sync_success ?? 0 },
+        { name: 'Sync failed', value: recon.sync_failed ?? 0 },
+      ]
+    : []
 
   return (
     <div>
       <GsapReveal>
-        <div className="flex items-baseline gap-3">
-          <h1 className="text-[28px] font-extrabold tracking-tight">Overview</h1>
-          <span className="text-[11px] font-medium text-fog">live API + DEMO DATA fallback</span>
-        </div>
-        <p className="mt-1.5 text-[14px] text-fog">
-          {health ? `${health.app} ${health.version} \u2022 ${health.status}` : 'Loading health...'} - {live.records !== undefined ? 'Live data (DB)' : 'DEMO DATA (demo.json)'}
-        </p>
+        <PageHeader
+          title="Overview"
+          description={
+            health
+              ? `${health.app} ${health.version} · ${health.status} · Live data (DB)${recon ? ` · Scope: ${recon.mode}` : ''}`
+              : 'Checking backend health… all figures below come from the live API.'
+          }
+          actions={
+            <button type="button" onClick={load} disabled={loading} className="btn btn-secondary px-3.5 py-2 text-[13px]">
+              {loading ? 'Refreshing…' : 'Refresh'}
+            </button>
+          }
+        />
       </GsapReveal>
 
-      <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4">
-        <Stat title="Systems" value={sourcesCount} color="#3b82f6" />
-        <Stat title="Records (live)" value={records} color="#22c55e" />
-        <Stat title="Conflicts (live)" value={conflicts} color="#f59e0b" />
-        <Stat title="Jobs (live)" value={live.jobs ?? 1} color="#8b5cf6" />
-        <Stat title="Schemas" value={live.schemas ?? 3} color="#06b6d4" />
-        <Stat title="Auto-resolvable" value={recon ? recon.auto_resolvable : d.auto_resolvable} color="#06b6d4" />
-        <Stat title="Schema changes" value={d.schema_changes} color="#ef4444" />
-        <Stat title="Health" value={d.reconciliation_health + '%'} color="#22c55e" />
+      <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <StatCard label="Records" value={dash(live.records)} tone="accent" hint="Persisted records in scope" />
+        <StatCard label="Data sources" value={dash(live.sources)} hint="Registered connectors" />
+        <StatCard label="Conflicts" value={dash(live.conflicts)} tone="warn" hint="Returned by the conflicts API" />
+        <StatCard label="Jobs" value={dash(live.jobs)} hint="Reconciliation executions" />
+        <StatCard label="Schemas" value={dash(live.schemas)} hint="Known schemas" />
+        <StatCard label="Matches" value={recon ? recon.matches ?? 0 : '—'} tone="ok" hint="MATCH decisions persisted" />
+        <StatCard label="Auto-resolvable" value={recon ? recon.auto_resolvable ?? 0 : '—'} hint="From the decision engine" />
+        <StatCard label="Manual review" value={recon ? recon.manual_review ?? 0 : '—'} tone="warn" hint="Needs an operator decision" />
       </div>
 
-      {recon && (
-        <GsapReveal delay={0.06}>
-          <div className="sg-card mt-4 p-4">
-            <h3 className="text-[14px] font-bold">Reconciliation - persisted backend data ({recon.mode})</h3>
-            <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6">
-              {[['MATCH', recon.matches, '#22c55e'], ['POSSIBLE', recon.possible, '#f59e0b'], ['NO MATCH', recon.nomatch, '#64748b'], ['Auto-resolvable', recon.auto_resolvable, '#06b6d4'], ['Manual review', recon.manual_review, '#f59e0b'], ['High risk', recon.high_risk, '#ef4444'], ['Conflicts', recon.conflicts, '#f59e0b'], ['Resolved', recon.resolved, '#22c55e'], ['Rejected', recon.rejected, '#ef4444'], ['Deferred', recon.deferred, '#64748b'], ['Sync success', recon.sync_success, '#22c55e'], ['Sync failed', recon.sync_failed, '#ef4444']].map(([label, val, color]: any) => (
-                <div key={label} className="bg-ink-900 p-2.5 text-center">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-fog">{label}</div>
-                  <div className="tnum mt-1 text-[20px] font-extrabold" style={{ color }}>{val}</div>
+      {recon ? (
+        <GsapReveal delay={0.05}>
+          <section className="card mt-4 p-5" aria-label="Reconciliation statistics">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-[15px] font-bold text-ink">Reconciliation — persisted backend data</h2>
+              <span className="text-[12px] text-muted">Mode: {recon.mode}</span>
+            </div>
+            <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+              {[
+                ['MATCH', recon.matches, 'text-ok'], ['POSSIBLE', recon.possible, 'text-warn'], ['NO MATCH', recon.nomatch, 'text-muted'],
+                ['Auto-resolvable', recon.auto_resolvable, 'text-accent'], ['Manual review', recon.manual_review, 'text-warn'], ['High risk', recon.high_risk, 'text-danger'],
+                ['Conflicts', recon.conflicts, 'text-warn'], ['Resolved', recon.resolved, 'text-ok'], ['Rejected', recon.rejected, 'text-danger'],
+                ['Deferred', recon.deferred, 'text-muted'], ['Sync success', recon.sync_success, 'text-ok'], ['Sync failed', recon.sync_failed, 'text-danger'],
+              ].map(([label, val, cls]: any) => (
+                <div key={label} className="inset-panel px-2.5 py-3 text-center">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">{label}</div>
+                  <div className={`tnum mt-1 text-[20px] font-bold ${cls}`}>{val ?? 0}</div>
                 </div>
               ))}
             </div>
-          </div>
+          </section>
         </GsapReveal>
-      )}
+      ) : !loading ? (
+        <div className="card mt-4">
+          <EmptyState
+            title="No reconciliation statistics yet"
+            message="Run a live analysis to persist matches and conflicts; charts will appear here from real backend data."
+            action={
+              <Link to="/live" className="btn btn-primary px-4 py-2 text-[13px]">
+                Open Live Analysis <ArrowRight size={15} aria-hidden />
+              </Link>
+            }
+          />
+        </div>
+      ) : null}
 
-      <div className="mt-4 grid gap-4 md:grid-cols-2">
-        <GsapReveal delay={0.08}>
-          <div className="sg-card p-4">
-            <h3 className="text-[14px] font-bold">Reconciliation</h3>
-            <div className="mt-3 flex gap-4 text-[13px]">
-              <span>Match <b className="text-ok">{d.match_rate}%</b></span>
-              <span>Conflict <b className="text-warn">{d.conflict_rate}%</b></span>
-              <span>Resolved <b className="text-info">{d.resolution_rate}%</b></span>
-            </div>
-            <div className="mt-3 h-[180px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={[{ name: 'Match', v: d.match_rate }, { name: 'Conflict', v: d.conflict_rate }, { name: 'Resolved', v: d.resolution_rate }]}>
-                  <XAxis dataKey="name" stroke="#64748b" fontSize={12} />
-                  <YAxis stroke="#64748b" fontSize={12} />
-                  <Tooltip />
-                  <Bar dataKey="v" fill="#3b82f6" radius={0} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-        </GsapReveal>
+      {recon ? (
+        <div className="mt-4 grid gap-4 lg:grid-cols-2">
+          <GsapReveal delay={0.06}>
+            <section className="card p-5" aria-label="Match distribution chart">
+              <h3 className="text-[14px] font-bold text-ink">Match distribution</h3>
+              <p className="mt-1 text-[12px] text-muted">Decision counts persisted by the matching engine.</p>
+              <div className="mt-3 h-[190px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={distribution} margin={{ top: 4, right: 8, bottom: 0, left: -12 }}>
+                    <CartesianGrid stroke="rgb(148 178 232 / 0.16)" strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="name" stroke="#a9bcd8" fontSize={11} tickLine={false} axisLine={{ stroke: 'rgb(148 178 232 / 0.3)' }} />
+                    <YAxis stroke="#a9bcd8" fontSize={11} tickLine={false} axisLine={false} allowDecimals={false} />
+                    <Tooltip {...chartTooltip} cursor={{ fill: 'rgb(255 255 255 / 0.06)' }} />
+                    <Bar dataKey="value" name="Matches" radius={[6, 6, 0, 0]}>
+                      <Cell fill="#4ade80" />
+                      <Cell fill="#d97706" />
+                      <Cell fill="#94a3b8" />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </section>
+          </GsapReveal>
+          <GsapReveal delay={0.09}>
+            <section className="card p-5" aria-label="Resolution outcomes chart">
+              <h3 className="text-[14px] font-bold text-ink">Resolution outcomes</h3>
+              <p className="mt-1 text-[12px] text-muted">Operator decisions and verified-sync results.</p>
+              <div className="mt-3 h-[190px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={outcomes} margin={{ top: 4, right: 8, bottom: 0, left: -12 }}>
+                    <CartesianGrid stroke="rgb(148 178 232 / 0.16)" strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="name" stroke="#a9bcd8" fontSize={11} tickLine={false} axisLine={{ stroke: 'rgb(148 178 232 / 0.3)' }} interval={0} />
+                    <YAxis stroke="#a9bcd8" fontSize={11} tickLine={false} axisLine={false} allowDecimals={false} />
+                    <Tooltip {...chartTooltip} cursor={{ fill: 'rgb(255 255 255 / 0.06)' }} />
+                    <Bar dataKey="value" name="Count" radius={[6, 6, 0, 0]}>
+                      <Cell fill="#4ade80" />
+                      <Cell fill="#dc2626" />
+                      <Cell fill="#94a3b8" />
+                      <Cell fill="#5b93ff" />
+                      <Cell fill="#dc2626" />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </section>
+          </GsapReveal>
+        </div>
+      ) : null}
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <GsapReveal delay={0.1}>
-          <div className="sg-card p-4">
-            <h3 className="text-[14px] font-bold">Confidence</h3>
-            <div className="mt-3 h-[180px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie data={d.confidence_distribution} dataKey="value" nameKey="name" outerRadius={70} label>
-                    {d.confidence_distribution.map((_: any, i: number) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
-                  </Pie>
-                  <Tooltip />
-                </PieChart>
-              </ResponsiveContainer>
+          <section className="card p-5" aria-label="Data sources">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[14px] font-bold text-ink">Data sources</h3>
+              <Link to="/sources" className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-accent hover:underline">
+                Manage <ArrowRight size={13} aria-hidden />
+              </Link>
             </div>
-          </div>
+            {sources.length === 0 ? (
+              <p className="mt-3 text-[13px] text-muted">{loading ? 'Loading sources…' : 'No sources returned by the API yet.'}</p>
+            ) : (
+              <ul className="mt-3 divide-y divide-line">
+                {sources.slice(0, 6).map((s: any) => (
+                  <li key={s.id} className="flex items-center gap-3 py-2.5 text-[13px]">
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold text-ink">{s.name}</span>{' '}
+                      <span className="text-muted">#{s.id}</span>
+                    </span>
+                    {s.config?.live ? <Badge tone="ok">Live dataset</Badge> : null}
+                    <Badge tone="neutral">{s.source_type}</Badge>
+                    {s.is_active ? <Badge tone="ok" dot>Active</Badge> : <span className="text-[12px] text-muted">Inactive</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
         </GsapReveal>
-      </div>
-
-      <div className="mt-4 grid gap-4 md:grid-cols-2">
         <GsapReveal delay={0.12}>
-          <div className="sg-card p-4">
-            <h3 className="text-[14px] font-bold">Live sources</h3>
-            <p className="mt-2 text-[13px] leading-relaxed text-fog">
-              Live sources use the decision engine: MODEL SCORE \u2192 FINAL CONFIDENCE \u2192 MATCH / POSSIBLE_MATCH / NO_MATCH. Try CSV/JSON/REST connectors via <code className="tnum bg-ink-900 px-1.5 py-0.5 text-[12px]">/connectors/*/validate</code>.
+          <section className="card p-5" aria-label="Recent jobs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[14px] font-bold text-ink">Recent jobs</h3>
+              <Link to="/jobs" className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-accent hover:underline">
+                View all <ArrowRight size={13} aria-hidden />
+              </Link>
+            </div>
+            {recentJobs.length === 0 ? (
+              <p className="mt-3 text-[13px] text-muted">{loading ? 'Loading jobs…' : 'No jobs returned by the API yet.'}</p>
+            ) : (
+              <ul className="mt-3 divide-y divide-line">
+                {recentJobs.slice(0, 5).map((j: any) => (
+                  <li key={j.id} className="flex items-center gap-3 py-2.5 text-[13px]">
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold text-ink">Job #{j.id}</span>{' '}
+                      <span className="text-muted">{j.job_type}</span>
+                    </span>
+                    <span className="hidden text-[12px] text-muted sm:block">
+                      {j.created_at ? new Date(j.created_at).toLocaleString() : ''}
+                    </span>
+                    <Badge tone={statusTone(j.status)} dot>
+                      {j.status}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-3 border-t border-line pt-3 text-[12px] leading-relaxed text-muted">
+              Jobs poll <span className="tnum">GET /jobs</span>; idempotency is enforced by a database unique constraint.
             </p>
-          </div>
-        </GsapReveal>
-        <GsapReveal delay={0.14}>
-          <div className="sg-card p-4">
-            <h3 className="text-[14px] font-bold">Jobs</h3>
-            <p className="mt-2 text-[13px] leading-relaxed text-fog">
-              Poll <code className="tnum bg-ink-900 px-1.5 py-0.5 text-[12px]">GET /jobs</code> - current: {live.jobs ?? 0} jobs. Idempotency via DB UNIQUE, retry 5\u00d7 backoff.
-            </p>
-          </div>
+          </section>
         </GsapReveal>
       </div>
     </div>

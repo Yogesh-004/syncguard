@@ -1,28 +1,32 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import gsap from 'gsap'
-import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { useGSAP } from '@gsap/react'
 import {
   ArrowRight,
   CheckCircle,
   Database,
   FileCsv,
+  Flask,
   FlowArrow,
   GitBranch,
+  List,
   PlugsConnected,
   Scales,
   ShieldCheck,
+  SignOut,
   WarningCircle,
+  X,
 } from '@phosphor-icons/react'
 import api from '../services/api-client'
-import { GsapReveal, ScaleFadeImg, ScrubWords } from '../components/Gsap'
+import { useAuth } from '../hooks/useAuth'
+import { GsapReveal } from '../components/Gsap'
+import SceneLayer from '../components/SceneLayer'
+import { Badge, Logo } from '../components/ui'
 
-gsap.registerPlugin(ScrollTrigger, useGSAP)
+gsap.registerPlugin(useGSAP)
 
 type Live = { records: number; sources: number; matches: number; conflicts: number; jobs: number }
-
-const ACCENT = '#2f6bff'
 
 function useLandingData() {
   const [live, setLive] = useState<Live | null>(null)
@@ -45,8 +49,16 @@ function useLandingData() {
         const [rec, src, mat, conf, jobs] = results.map((r: any) =>
           r.status === 'fulfilled' ? r.value.data : null,
         )
-        if (results.some((r: any) => r.status === 'fulfilled')) setLiveOk(true)
-        else setError('Backend is unreachable. Showing sample content.')
+        const statuses = results.map((r: any) =>
+          r.status === 'fulfilled' ? r.value.status : r.reason?.response?.status ?? null,
+        )
+        if (results.some((r: any) => r.status === 'fulfilled')) {
+          setLiveOk(true)
+        } else if (!statuses.includes(401)) {
+          // 401 simply means live data requires sign-in (expected for
+          // anonymous visitors now that production auth is enabled).
+          setError('Live backend data is unavailable right now. Operators can open the workspace to check again.')
+        }
         setLive({
           records: rec?.total ?? 0,
           sources: Array.isArray(src) ? src.length : 0,
@@ -62,7 +74,7 @@ function useLandingData() {
         }
       })
       .catch(() => {
-        if (!cancelled) setError('Backend is unreachable. Showing sample content.')
+        if (!cancelled) setError('Live backend data is unavailable right now. Operators can open the workspace to check again.')
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -73,14 +85,106 @@ function useLandingData() {
   return { live, liveOk, specMatch, loading, error }
 }
 
-function FieldTick({ ok, warn, label }: { ok: boolean; warn?: boolean; label: string }) {
-  const color = ok ? '#34d399' : warn ? '#fbbf24' : '#f87171'
-  const Icon = ok ? CheckCircle : WarningCircle
+function PublicHeader() {
+  const { state, devOpen, logout } = useAuth()
+  const [open, setOpen] = useState(false)
+  const signedIn = state === 'authenticated' && !devOpen
+
+  const links = [
+    { label: 'Workflow', to: '/#workflow', anchor: true },
+    { label: 'Live evidence', to: '/#evidence', anchor: true },
+    { label: 'Benchmarks', to: '/benchmarks', anchor: false },
+  ]
+
   return (
-    <span className="inline-flex items-center gap-1.5 text-[13px] font-medium" style={{ color }}>
-      <Icon size={15} weight="fill" />
+    <header className="sticky top-0 z-50 border-b border-white/10 bg-navy-950/95 backdrop-blur">
+      <div className="mx-auto flex h-[64px] w-full max-w-7xl items-center gap-3 px-4 md:px-6">
+        <Link to="/" aria-label="SyncGuard home" onClick={() => setOpen(false)}>
+          <Logo dark />
+        </Link>
+        <nav aria-label="Primary" className="ml-8 hidden items-center gap-1 md:flex">
+          {links.map((l) =>
+            l.anchor ? (
+              <a key={l.label} href={l.to} className="rounded-[8px] px-3 py-2 text-[13.5px] font-medium text-[#c7d5ea] transition-colors hover:bg-white/5 hover:text-white">
+                {l.label}
+              </a>
+            ) : (
+              <Link key={l.label} to={l.to} className="rounded-[8px] px-3 py-2 text-[13.5px] font-medium text-[#c7d5ea] transition-colors hover:bg-white/5 hover:text-white">
+                {l.label}
+              </Link>
+            ),
+          )}
+        </nav>
+        <div className="ml-auto flex items-center gap-2">
+          {signedIn ? (
+            <span className="hidden sm:block">
+              <button type="button" onClick={() => void logout()} className="btn border border-white/20 bg-transparent px-3.5 py-2 text-[13px] text-white hover:bg-white/10">
+                <SignOut size={15} aria-hidden /> Sign out
+              </button>
+            </span>
+          ) : null}
+          <Link to="/dashboard" className="btn btn-primary px-4 py-2 text-[13px]">
+            Open live overview <ArrowRight size={14} weight="bold" aria-hidden />
+          </Link>
+          <span className="md:hidden">
+            <button
+              type="button"
+              className="btn grid size-10 place-items-center border border-white/20 bg-transparent px-0 text-white hover:bg-white/10"
+              aria-label={open ? 'Close menu' : 'Open menu'}
+              aria-expanded={open}
+              onClick={() => setOpen((v) => !v)}
+            >
+              {open ? <X size={19} aria-hidden /> : <List size={19} aria-hidden />}
+            </button>
+          </span>
+        </div>
+      </div>
+      {open ? (
+        <nav aria-label="Mobile" className="border-t border-white/10 px-4 py-3 md:hidden">
+          <div className="flex flex-col gap-1">
+            {links.map((l) =>
+              l.anchor ? (
+                <a key={l.label} href={l.to} onClick={() => setOpen(false)} className="rounded-[8px] px-3 py-2.5 text-[14px] font-medium text-[#c7d5ea] hover:bg-white/5 hover:text-white">
+                  {l.label}
+                </a>
+              ) : (
+                <Link key={l.label} to={l.to} onClick={() => setOpen(false)} className="rounded-[8px] px-3 py-2.5 text-[14px] font-medium text-[#c7d5ea] hover:bg-white/5 hover:text-white">
+                  {l.label}
+                </Link>
+              ),
+            )}
+            {signedIn ? (
+              <button type="button" onClick={() => { void logout(); setOpen(false) }} className="btn mt-1 border border-white/20 bg-transparent px-3 py-2.5 text-[13px] text-white hover:bg-white/10">
+                <SignOut size={15} aria-hidden /> Sign out
+              </button>
+            ) : null}
+          </div>
+        </nav>
+      ) : null}
+    </header>
+  )
+}
+
+function FieldTick({ ok, warn, label }: { ok: boolean; warn?: boolean; label: string }) {
+  const Icon = ok ? CheckCircle : WarningCircle
+  const cls = ok ? 'text-ok' : warn ? 'text-warn' : 'text-danger'
+  return (
+    <span className={`inline-flex items-center gap-1.5 text-[13px] font-medium ${cls}`}>
+      <Icon size={15} weight="fill" aria-hidden />
       {label}
     </span>
+  )
+}
+
+function EvidenceBar({ label, pct, tone }: { label: string; pct: number; tone: 'ok' | 'warn' | 'danger' }) {
+  return (
+    <div className="flex items-center gap-3 text-[12px]">
+      <span className="w-16 shrink-0 font-medium text-ink-2">{label}</span>
+      <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3" aria-hidden>
+        <span className={`block h-full rounded-full ${tone === 'ok' ? 'bg-ok' : tone === 'warn' ? 'bg-warn' : 'bg-danger'}`} style={{ width: `${pct}%` }} />
+      </span>
+      <span className="tnum w-10 shrink-0 text-right font-semibold text-ink">{pct}%</span>
+    </div>
   )
 }
 
@@ -91,95 +195,111 @@ function Hero() {
       if (!ref.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
       const q = gsap.utils.selector(ref.current)
       const tl = gsap.timeline({ defaults: { ease: 'power3.out' } })
-      tl.fromTo(q('[data-hero]'), { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 1, stagger: 0.12 })
-      tl.fromTo(
-        q('[data-hero-cta]'),
-        { opacity: 0, y: 20 },
-        { opacity: 1, y: 0, duration: 0.8, stagger: 0.1 },
-        '-=0.5',
-      )
-      gsap.to(q('[data-hero-bg]'), {
-        yPercent: 12,
-        ease: 'none',
-        scrollTrigger: { trigger: ref.current, start: 'top top', end: 'bottom top', scrub: 1 },
-      })
+      tl.fromTo(q('[data-hero]'), { opacity: 0, y: 28 }, { opacity: 1, y: 0, duration: 0.9, stagger: 0.1 })
+      tl.fromTo(q('[data-hero-cta]'), { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.7, stagger: 0.08 }, '-=0.45')
       return () => { tl.kill() }
     },
     { scope: ref },
   )
 
   return (
-    <section ref={ref} className="sg-wash relative overflow-hidden border-b border-line">
-      <div data-hero-bg className="absolute inset-0" aria-hidden>
-        <img
-          src="https://picsum.photos/seed/syncguard-ops-floor/2400/1400"
-          alt=""
-          width={2400}
-          height={1400}
-          loading="eager"
-          className="h-full w-full object-cover opacity-35 grayscale-[40%] contrast-125"
-        />
-        <div className="absolute inset-0 bg-[radial-gradient(70rem_36rem_at_50%_110%,rgb(9_13_22/0.15),rgb(9_13_22/0.93)_70%)]" />
-        <div className="absolute inset-0 bg-[radial-gradient(46rem_24rem_at_50%_0%,rgb(47_107_255/0.2),transparent_65%)]" />
+    <section ref={ref} className="relative overflow-hidden bg-navy-950 text-white">
+      <SceneLayer />
+      <div aria-hidden className="absolute inset-0 bg-[radial-gradient(52rem_26rem_at_50%_-10%,rgb(47_107_255/0.22),transparent_65%),radial-gradient(40rem_22rem_at_85%_110%,rgb(21_128_61/0.10),transparent_60%),linear-gradient(to_bottom,rgba(6,11,22,0.3),rgba(6,11,22,0.38))]" />
+      {/* Source labels for the 3D scene (hidden on small screens) */}
+      <div aria-hidden className="pointer-events-none absolute left-6 top-24 hidden text-left lg:block xl:left-16">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#7db4ff]">Source A</p>
+        <p className="mt-1 text-[12px] text-[#a9bcd8]">CRM extract</p>
       </div>
-
-      <div className="relative mx-auto flex min-h-[88dvh] w-full max-w-7xl flex-col items-center justify-center px-4 py-32 text-center md:py-48">
+      <div aria-hidden className="pointer-events-none absolute right-6 top-24 hidden text-right lg:block xl:right-16">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#6ee7a8]">Source B</p>
+        <p className="mt-1 text-[12px] text-[#a9bcd8]">Billing extract</p>
+      </div>
+      <div aria-hidden className="pointer-events-none absolute left-1/2 top-[46%] hidden -translate-x-1/2 text-center lg:block">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#9cc2ff]">Decision core</p>
+      </div>
+      <div className="relative mx-auto flex w-full max-w-7xl flex-col items-center px-4 pb-20 pt-20 text-center md:px-6 md:pt-28">
+        <p data-hero>
+          <Badge tone="accent">Explainable reconciliation · Verified synchronization</Badge>
+        </p>
         <h1
           data-hero
-          className="w-full max-w-6xl text-balance font-extrabold leading-[1.02] tracking-tighter text-white"
-          style={{ fontSize: 'clamp(2.75rem, 5vw, 5.25rem)' }}
+          className="mt-6 max-w-4xl text-balance font-bold leading-[1.04] tracking-tight"
+          style={{ fontSize: 'clamp(2.5rem, 5vw, 4.5rem)' }}
         >
-          Two systems disagree.{' '}
-          <span
-            className="mx-2 inline-block h-[0.72em] w-[1.9em] bg-cover bg-center align-baseline grayscale contrast-125"
-            style={{ backgroundImage: 'url(https://picsum.photos/seed/syncguard-merge/400/160)' }}
-            role="img"
-            aria-label="Merging records"
-          />{' '}
-          SyncGuard proves which value wins.
+          Two systems disagree. SyncGuard proves which value wins.
         </h1>
-        <p data-hero className="mt-6 max-w-[58ch] text-lg leading-relaxed text-fog">
+        <p data-hero className="mt-6 max-w-[60ch] text-[17px] leading-relaxed text-[#a9bcd8]">
           Evidence, review, dry run, and verified sync for customer records split across two systems.
         </p>
-        <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
-          <Link
-            data-hero-cta
-            to="/dashboard"
-            className="sg-btn group bg-accent px-7 py-3.5 text-[15px] text-white hover:bg-accent-strong"
-          >
+        <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
+          <Link data-hero-cta to="/dashboard" className="btn btn-primary group px-6 py-3 text-[15px]">
             Open live overview
-            <ArrowRight size={16} weight="bold" className="transition-transform duration-300 group-hover:translate-x-1" />
+            <ArrowRight size={16} weight="bold" aria-hidden className="transition-transform duration-300 group-hover:translate-x-1" />
           </Link>
-          <Link
-            data-hero-cta
-            to="/benchmarks"
-            className="sg-btn border border-fog/40 bg-white px-7 py-3.5 text-[15px] text-ink-950! hover:bg-slate-200"
-          >
+          <Link data-hero-cta to="/benchmarks" className="btn border border-white/25 bg-white/5 px-6 py-3 text-[15px] text-white hover:bg-white/10">
             View benchmarks
           </Link>
+        </div>
+        <ul data-hero className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[12.5px] font-medium text-[#8fb0e8]">
+          {['Per-field evidence stored with every decision', 'Human review for contradictions', 'Dry run before every write'].map((t) => (
+            <li key={t} className="inline-flex items-center gap-1.5">
+              <CheckCircle size={14} weight="fill" aria-hidden /> {t}
+            </li>
+          ))}
+        </ul>
+        <p data-hero className="mt-3 hidden text-[11px] font-medium uppercase tracking-[0.16em] text-[#5f7fb8] md:block">
+          Move your pointer — the scene follows
+        </p>
+
+        {/* Genuine UI preview (illustrative values, labelled as such) */}
+        <div data-hero className="card mt-14 w-full max-w-3xl p-5 text-left shadow-pop sm:p-6" aria-label="Product preview: match evidence panel">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[13px] font-bold text-ink">Match evidence</span>
+            <Badge tone="warn">POSSIBLE MATCH</Badge>
+            <span className="ml-auto">
+              <Badge tone="neutral">Illustrative preview</Badge>
+            </span>
+          </div>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2.5">
+              <EvidenceBar label="Email" pct={100} tone="ok" />
+              <EvidenceBar label="Name" pct={92} tone="ok" />
+              <EvidenceBar label="Phone" pct={0} tone="danger" />
+              <EvidenceBar label="Postcode" pct={100} tone="ok" />
+            </div>
+            <div className="rounded-[10px] border border-line bg-surface-2 p-3.5 text-[12.5px] leading-relaxed text-ink-2">
+              <p>
+                <span className="font-semibold text-ink">Why:</span> email and postcode match exactly; phone is missing in
+                Source B, so the pair routes to manual review instead of auto-merging.
+              </p>
+              <p className="mt-2 flex items-center gap-1.5 font-medium text-warn">
+                <WarningCircle size={14} weight="fill" aria-hidden /> Missing phone — reviewer decision required
+              </p>
+            </div>
+          </div>
         </div>
       </div>
     </section>
   )
 }
 
-function PartnerMarquee() {
+function CapabilityStrip() {
   const row = [
     { icon: Database, word: 'PostgreSQL targets' },
-    { icon: FileCsv, word: 'CSV extracts' },
+    { icon: FileCsv, word: 'CSV & JSON extracts' },
     { icon: PlugsConnected, word: 'REST connectors' },
     { icon: FlowArrow, word: 'Guarded pipelines' },
     { icon: ShieldCheck, word: 'Verified writes' },
     { icon: GitBranch, word: 'Match evidence' },
   ]
-  const doubled = [...row, ...row]
   return (
-    <section aria-label="Works with" className="overflow-hidden border-b border-line bg-ink-950 py-8">
-      <div className="sg-marquee-track items-center gap-12 pr-12">
-        {doubled.map((c, i) => (
-          <span key={i} className="flex items-center gap-3 whitespace-nowrap" aria-hidden={i >= row.length}>
-            <c.icon size={24} weight="duotone" className="text-fog/60" />
-            <span className="text-lg font-extrabold uppercase tracking-tight text-fog/50">{c.word}</span>
+    <section aria-label="Capabilities" className="border-b border-line bg-navy-900/40">
+      <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-center gap-x-10 gap-y-4 px-4 py-7 md:px-6">
+        {row.map((c) => (
+          <span key={c.word} className="inline-flex items-center gap-2.5 text-muted">
+            <c.icon size={20} weight="duotone" aria-hidden className="text-accent" />
+            <span className="text-[13px] font-semibold uppercase tracking-wide">{c.word}</span>
           </span>
         ))}
       </div>
@@ -187,138 +307,170 @@ function PartnerMarquee() {
   )
 }
 
-function Bento() {
+function Workflow() {
+  const steps = [
+    {
+      icon: Database,
+      title: 'Ingest and normalize',
+      text: 'Load CSV, JSON, or REST extracts. Names, phones, emails, and addresses normalize to one comparable form before any comparison runs.',
+      visual: (
+        <div className="flex flex-wrap gap-1.5">
+          {['CSV', 'JSON', 'REST'].map((t) => (
+            <span key={t} className="rounded-[6px] border border-line bg-white/5 px-2 py-1 text-[11px] font-semibold text-ink-2">{t}</span>
+          ))}
+          <span aria-hidden className="self-center text-faint">→</span>
+          <span className="rounded-[6px] border border-ok/25 bg-ok-soft px-2 py-1 text-[11px] font-semibold text-ok">normalized</span>
+        </div>
+      ),
+    },
+    {
+      icon: GitBranch,
+      title: 'Match with evidence',
+      text: 'Blocking proposes candidates. A trained matcher scores each pair and stores per-field reasons, penalties, and risk with the decision.',
+      visual: (
+        <div className="space-y-1.5">
+          <EvidenceBar label="Email" pct={100} tone="ok" />
+          <EvidenceBar label="Name" pct={88} tone="ok" />
+          <EvidenceBar label="Phone" pct={0} tone="danger" />
+        </div>
+      ),
+    },
+    {
+      icon: Scales,
+      title: 'Review conflicts',
+      text: 'Contradictions route to a reviewer with both values visible. Use A, use B, edit, reject, or defer. Originals stay preserved either way.',
+      visual: (
+        <div className="grid grid-cols-2 gap-2 text-[11.5px]">
+          <div className="rounded-[8px] border border-accent/25 bg-accent-soft/60 p-2">
+            <div className="font-semibold uppercase tracking-wide text-accent-strong">Source A</div>
+            <div className="tnum mt-0.5 font-semibold text-ink">+1 415 555 0132</div>
+          </div>
+          <div className="rounded-[8px] border border-warn/30 bg-warn-soft/60 p-2">
+            <div className="font-semibold uppercase tracking-wide text-warn">Source B</div>
+            <div className="tnum mt-0.5 font-semibold text-ink">missing</div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      icon: ShieldCheck,
+      title: 'Dry run, then guarded sync',
+      text: 'Preview the exact mutation first. Writes carry version guards and idempotency keys, then read back to verify before the trail closes.',
+      visual: (
+        <div className="space-y-1.5 text-[11.5px]">
+          <p className="tnum text-muted">current → <span className="font-semibold text-ok">proposed</span></p>
+          <p className="inline-flex items-center gap-1.5 font-semibold text-ok">
+            <CheckCircle size={14} weight="fill" aria-hidden /> Write verified after push
+          </p>
+        </div>
+      ),
+    },
+  ]
+
   return (
-    <section className="mx-auto w-full max-w-7xl px-4 py-32 md:px-6 md:py-48">
+    <section id="workflow" className="mx-auto w-full max-w-7xl scroll-mt-20 px-4 py-20 md:px-6 md:py-28" aria-labelledby="workflow-title">
       <GsapReveal>
-        <h2 className="max-w-[22ch] text-4xl font-extrabold tracking-tighter text-white md:text-5xl">
+        <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-accent">How it works</p>
+        <h2 id="workflow-title" className="mt-3 max-w-[24ch] text-balance text-4xl font-bold tracking-tight text-ink md:text-5xl">
           Every step keeps its proof
         </h2>
-        <p className="mt-4 max-w-[65ch] text-[15px] leading-relaxed text-fog">
-          Raw extracts move to a verified write. Each decision stores the evidence that produced it, so
-          review and audit read backend truth instead of frontend guesses.
+        <p className="mt-4 max-w-[65ch] text-[15px] leading-relaxed text-muted">
+          Raw extracts move to a verified write. Each decision stores the evidence that produced it, so review and audit
+          read backend truth instead of frontend guesses.
         </p>
       </GsapReveal>
-      <div className="mt-12 grid grid-flow-dense grid-cols-1 gap-4 md:grid-cols-12">
-        <GsapReveal className="md:col-span-7" y={32}>
-          <article className="group grid h-full overflow-hidden border border-line bg-panel sm:grid-cols-2 transition-colors duration-500 hover:border-accent">
-            <div className="p-7">
-              <Database size={24} color={ACCENT} weight="duotone" />
-              <h3 className="mt-4 text-2xl font-extrabold tracking-tight text-white">Ingest and normalize</h3>
-              <p className="mt-3 text-[15px] leading-relaxed text-fog">
-                Load CSV, JSON, or REST extracts. Names, phones, emails, and addresses normalize to one
-                comparable form before any comparison runs.
-              </p>
-            </div>
-            <div className="overflow-hidden">
-              <img
-                src="https://picsum.photos/seed/syncguard-ingest/1000/800"
-                alt="Normalized source extracts"
-                width={1000}
-                height={800}
-                loading="lazy"
-                className="h-56 w-full object-cover opacity-85 grayscale-[30%] contrast-125 transition-transform duration-700 ease-out group-hover:scale-105 sm:h-full"
-              />
-            </div>
-          </article>
-        </GsapReveal>
-        <GsapReveal className="md:col-span-5" delay={0.08} y={32}>
-          <article className="group flex h-full flex-col justify-between border border-line bg-panel-2 p-7 transition-colors duration-500 hover:border-accent">
-            <div>
-              <GitBranch size={24} color={ACCENT} weight="duotone" />
-              <h3 className="mt-4 text-2xl font-extrabold tracking-tight text-white">Match with evidence</h3>
-              <p className="mt-3 text-[15px] leading-relaxed text-fog">
-                Blocking proposes candidates. A trained matcher scores each pair and stores per field
-                reasons, penalties, and risk with the decision.
-              </p>
-            </div>
-            <p className="tnum mt-6 border-t border-white/10 pt-4 text-sm text-paper/80">
-              MATCH threshold 0.60, frozen in config
-            </p>
-          </article>
-        </GsapReveal>
-        <GsapReveal className="md:col-span-5" delay={0.05} y={32}>
-          <article className="group h-full border border-line bg-panel p-7 transition-colors duration-500 hover:border-accent">
-            <Scales size={24} color={ACCENT} weight="duotone" />
-            <h3 className="mt-4 text-2xl font-extrabold tracking-tight text-white">Review conflicts</h3>
-            <p className="mt-3 text-[15px] leading-relaxed text-fog">
-              Contradictions route to a reviewer with both values visible. Use A, use B, edit, reject, or
-              defer. Originals stay preserved either way.
-            </p>
-          </article>
-        </GsapReveal>
-        <GsapReveal className="md:col-span-7" delay={0.1} y={32}>
-          <article className="group grid h-full overflow-hidden bg-accent sm:grid-cols-2">
-            <div className="p-7">
-              <ShieldCheck size={24} color="#fff" weight="duotone" />
-              <h3 className="mt-4 text-2xl font-extrabold tracking-tight text-white">Dry run, then guarded sync</h3>
-              <p className="mt-3 text-[15px] leading-relaxed text-blue-100">
-                Preview the exact mutation first. Writes carry version guards and idempotency keys, then
-                read back to verify before the trail closes.
-              </p>
-            </div>
-            <div className="overflow-hidden">
-              <img
-                src="https://picsum.photos/seed/syncguard-guarded-sync/1000/800"
-                alt="Verified write confirmation"
-                width={1000}
-                height={800}
-                loading="lazy"
-                className="h-56 w-full object-cover opacity-95 contrast-125 transition-transform duration-700 ease-out group-hover:scale-105 sm:h-full"
-              />
-            </div>
-          </article>
-        </GsapReveal>
+      <div className="mt-10 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        {steps.map((s, i) => (
+          <GsapReveal key={s.title} delay={i * 0.06}>
+            <article className="card card-hover flex h-full flex-col p-6">
+              <div className="flex items-center justify-between">
+                <s.icon size={24} weight="duotone" className="text-accent" aria-hidden />
+                <span className="tnum text-[12px] font-bold text-faint">0{i + 1}</span>
+              </div>
+              <h3 className="mt-4 text-[17px] font-bold tracking-tight text-ink">{s.title}</h3>
+              <p className="mt-2 flex-1 text-[13.5px] leading-relaxed text-muted">{s.text}</p>
+              <div className="mt-5 border-t border-line pt-4">{s.visual}</div>
+            </article>
+          </GsapReveal>
+        ))}
       </div>
     </section>
   )
 }
 
-function PinnedGallery() {
-  const ref = useRef<HTMLElement>(null)
-  useGSAP(
-    () => {
-      if (!ref.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-      const ctx = gsap.context(() => {
-        gsap.to('[data-stack-card]', {
-          scale: 0.94,
-          opacity: 0.6,
-          ease: 'none',
-          stagger: 0.15,
-          scrollTrigger: { trigger: '[data-stack-track]', start: 'top 70%', end: 'bottom 40%', scrub: 1 },
-        })
-      }, ref)
-      return () => ctx.revert()
-    },
-    { scope: ref },
-  )
-
-  return (
-    <section ref={ref} className="border-y border-line bg-ink-950">
-      <div className="mx-auto grid w-full max-w-7xl gap-10 px-4 py-32 md:px-6 md:py-48 lg:grid-cols-12">
-        <div className="lg:col-span-5">
-          <div className="lg:sticky lg:top-32">
-            <h2 className="text-4xl font-extrabold tracking-tighter text-white md:text-5xl">
-              Watch a conflict close
-            </h2>
-            <ScrubWords
-              className="mt-6 max-w-[48ch] text-xl leading-relaxed text-fog"
-              text="Source A and source B disagree on one field. The reviewer picks a value, previews the mutation, pushes once, and the system verifies the write landed."
-            />
-            <Link to="/conflicts" className="sg-btn mt-8 bg-accent px-6 py-3 text-[15px] text-white hover:bg-accent-strong">
-              Review live conflicts
-            </Link>
+function ConflictClose() {
+  const cards = [
+    {
+      step: 'Compare',
+      title: 'Both values, side by side',
+      body: 'The conflicting field is highlighted on each record. Missing values are called out instead of hidden.',
+      visual: (
+        <div className="grid grid-cols-2 gap-2 text-[12px]">
+          <div className="rounded-[8px] border border-accent/25 bg-accent-soft/60 p-2.5">
+            <div className="font-semibold text-accent-strong">Source A</div>
+            <div className="tnum mt-1 font-semibold text-ink">ada@example.com</div>
+          </div>
+          <div className="rounded-[8px] border border-danger/25 bg-danger-soft/70 p-2.5">
+            <div className="font-semibold text-danger">Source B</div>
+            <div className="tnum mt-1 font-semibold text-ink">ada@old-corp.example</div>
           </div>
         </div>
-        <div data-stack-track className="grid gap-6 lg:col-span-7">
-          {[
-            { seed: 'syncguard-review-both', alt: 'Both conflicting values visible side by side' },
-            { seed: 'syncguard-dryrun-preview', alt: 'Dry run preview of the exact mutation' },
-            { seed: 'syncguard-verify-trail', alt: 'Verification and audit trail after sync' },
-          ].map((g) => (
-            <div key={g.seed} data-stack-card className="border border-line bg-panel p-3">
-              <ScaleFadeImg seed={g.seed} alt={g.alt} aspect="aspect-[16/10]" />
-            </div>
+      ),
+    },
+    {
+      step: 'Decide',
+      title: 'Resolve, then dry-run the write',
+      body: 'Pick a value or edit it, add a reason, and preview the exact destination mutation before anything changes.',
+      visual: (
+        <div className="space-y-1.5 text-[12px]">
+          <p className="flex items-center gap-1.5 font-medium text-ink-2"><CheckCircle size={14} weight="fill" className="text-ok" aria-hidden /> Resolution saved</p>
+          <p className="flex items-center gap-1.5 font-medium text-ink-2"><Flask size={14} weight="duotone" className="text-accent" aria-hidden /> Dry run: destination unchanged</p>
+        </div>
+      ),
+    },
+    {
+      step: 'Verify',
+      title: 'Push once, verify, audit',
+      body: 'The guarded push writes with version checks, reads back to verify, and closes with a sync result in the audit trail.',
+      visual: (
+        <div className="space-y-1.5 text-[12px]">
+          <p className="flex items-center gap-1.5 font-medium text-ink-2"><CheckCircle size={14} weight="fill" className="text-ok" aria-hidden /> Sync verified</p>
+          <p className="text-muted">Recorded in Audit Trail with the resolution that produced it.</p>
+        </div>
+      ),
+    },
+  ]
+
+  return (
+    <section className="border-y border-line bg-navy-900/40" aria-labelledby="conflict-close-title">
+      <div className="mx-auto grid w-full max-w-7xl gap-10 px-4 py-20 md:px-6 md:py-28 lg:grid-cols-12">
+        <div className="lg:col-span-5">
+          <div className="lg:sticky lg:top-24">
+            <GsapReveal>
+              <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-accent">Human review</p>
+              <h2 id="conflict-close-title" className="mt-3 text-balance text-4xl font-bold tracking-tight text-ink md:text-5xl">
+                Watch a conflict close
+              </h2>
+              <p className="mt-5 max-w-[48ch] text-[16px] leading-relaxed text-muted">
+                Source A and Source B disagree on one field. The reviewer picks a value, previews the mutation, pushes
+                once, and the system verifies the write landed.
+              </p>
+              <Link to="/conflicts" className="btn btn-primary mt-7 px-5 py-2.5 text-[14px]">
+                Review live conflicts <ArrowRight size={15} weight="bold" aria-hidden />
+              </Link>
+            </GsapReveal>
+          </div>
+        </div>
+        <div className="grid gap-4 lg:col-span-7">
+          {cards.map((c, i) => (
+            <GsapReveal key={c.step} delay={i * 0.07}>
+              <article className="card card-hover p-6">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-accent">{c.step}</p>
+                <h3 className="mt-1.5 text-[17px] font-bold text-ink">{c.title}</h3>
+                <p className="mt-1.5 max-w-[58ch] text-[13.5px] leading-relaxed text-muted">{c.body}</p>
+                <div className="mt-4">{c.visual}</div>
+              </article>
+            </GsapReveal>
           ))}
         </div>
       </div>
@@ -326,74 +478,61 @@ function PinnedGallery() {
   )
 }
 
-function LiveEvidence({
-  loading,
-  liveOk,
-  confidence,
-  emailOk,
-  phoneMissing,
-  nameScore,
-  recommendation,
-  risk,
-  metrics,
-  dataNote,
-}: any) {
+function LiveEvidence({ loading, liveOk, hasSpec, confidence, emailOk, phoneMissing, nameScore, recommendation, risk, metrics }: any) {
   return (
-    <section className="mx-auto w-full max-w-7xl px-4 py-32 md:px-6 md:py-48">
-      <div className="grid items-end gap-8 lg:grid-cols-12">
+    <section id="evidence" className="mx-auto w-full max-w-7xl scroll-mt-20 px-4 py-20 md:px-6 md:py-28" aria-labelledby="evidence-title">
+      <div className="grid items-end gap-6 lg:grid-cols-12">
         <GsapReveal className="lg:col-span-7">
-          <h2 className="text-4xl font-extrabold tracking-tighter text-white md:text-5xl">
+          <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-accent">Live evidence</p>
+          <h2 id="evidence-title" className="mt-3 text-balance text-4xl font-bold tracking-tight text-ink md:text-5xl">
             Live evidence, not mock certainty
           </h2>
         </GsapReveal>
         <GsapReveal className="lg:col-span-5" delay={0.08}>
-          <p className="max-w-[52ch] text-[15px] leading-relaxed text-fog">
-            This card renders stored backend truth. When the API is unreachable it labels itself as
-            sample content instead of inventing precision.
+          <p className="max-w-[52ch] text-[15px] leading-relaxed text-muted">
+            This panel renders stored backend truth. When live data is unavailable it says so instead of inventing
+            precision.
           </p>
         </GsapReveal>
       </div>
 
-      <div className="mt-12 grid gap-4 lg:grid-cols-12">
+      <div className="mt-10 grid gap-4 lg:grid-cols-12">
         <GsapReveal className="lg:col-span-7">
-          <div className="border border-line bg-panel">
+          <div className="card overflow-hidden">
             {loading ? (
-              <div className="p-5">
-                <div className="sg-skeleton h-52" />
-                <div className="sg-skeleton mt-3 h-5 w-2/3" />
+              <div className="p-5" aria-busy="true">
+                <div className="skeleton h-40" />
+                <div className="skeleton mt-3 h-5 w-2/3" />
               </div>
             ) : (
-              <div className="group overflow-hidden">
-                <div className="overflow-hidden">
-                  <img
-                    src="https://picsum.photos/seed/syncguard-reconciliation/1600/800"
-                    alt="Two source extracts merging into one reviewed record"
-                    width={1600}
-                    height={800}
-                    loading="lazy"
-                    className="aspect-[2/1] w-full object-cover opacity-85 grayscale-[30%] contrast-125 transition-transform duration-700 ease-out group-hover:scale-105"
-                  />
+              <div className="p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-[15px] font-bold text-ink">
+                    Confidence{' '}
+                    <span className="tnum text-ok">{confidence !== null && confidence !== undefined ? `${confidence}%` : '—'}</span>
+                  </span>
+                  {hasSpec ? <Badge tone="accent">Model scored</Badge> : liveOk ? <Badge tone="neutral">No stored match yet</Badge> : <Badge tone="neutral">Live data unavailable</Badge>}
                 </div>
-                <div className="border-t border-line p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="text-base font-bold text-white">
-                      Confidence <span className="tnum text-ok">{confidence} percent</span>
-                    </span>
-                    <span className="sg-chip border-accent bg-accent text-white">
-                      {liveOk ? 'Model scored' : 'Sample scored'}
-                    </span>
-                  </div>
-                  <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2">
-                    <FieldTick ok={emailOk} label={emailOk ? 'Email exact' : 'Email differs'} />
-                    <FieldTick ok={!phoneMissing} warn={phoneMissing} label={phoneMissing ? 'Phone missing' : 'Phone exact'} />
-                    <FieldTick ok label={`Name ${nameScore}`} />
-                  </div>
-                  <div className="mt-4 flex flex-wrap items-center gap-2 text-[13px]">
-                    <span className="sg-chip bg-white/10 text-white">{recommendation}</span>
-                    <span className="sg-chip tnum text-fog">{risk} risk</span>
-                  </div>
-                </div>
-                <p className="border-t border-line px-6 py-4 text-[13px] text-fog">
+                {hasSpec ? (
+                  <>
+                    <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2">
+                      <FieldTick ok={emailOk} label={emailOk ? 'Email exact' : 'Email differs'} />
+                      <FieldTick ok={!phoneMissing} warn={phoneMissing} label={phoneMissing ? 'Phone missing' : 'Phone exact'} />
+                      <FieldTick ok label={`Name ${nameScore}`} />
+                    </div>
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                      <Badge tone="accent">{recommendation}</Badge>
+                      <Badge tone="neutral">{risk} risk</Badge>
+                    </div>
+                  </>
+                ) : (
+                  <p className="mt-4 text-[13.5px] leading-relaxed text-muted">
+                    {liveOk
+                      ? 'No stored match is available to feature here yet. Run a live analysis to persist matches with evidence.'
+                      : 'Sign in to the operator workspace to view live records, matches, and conflicts. Scores never render without stored reasons.'}
+                  </p>
+                )}
+                <p className="mt-5 border-t border-line pt-4 text-[13px] text-muted">
                   Scores never render without stored reasons. Penalties and risk travel with the decision.
                 </p>
               </div>
@@ -402,18 +541,16 @@ function LiveEvidence({
         </GsapReveal>
         <div className="grid gap-4 sm:grid-cols-2 lg:col-span-5">
           {[
-            { label: 'Records', value: metrics.records.toLocaleString() },
-            { label: 'Matches', value: metrics.matches.toLocaleString() },
-            { label: 'Conflicts', value: metrics.conflicts.toLocaleString() },
-            { label: 'Sync jobs', value: metrics.jobs.toLocaleString() },
+            { label: 'Records', value: metrics.records },
+            { label: 'Matches', value: metrics.matches },
+            { label: 'Conflicts', value: metrics.conflicts },
+            { label: 'Sync jobs', value: metrics.jobs },
           ].map((m, i) => (
             <GsapReveal key={m.label} delay={i * 0.06}>
-              <div className="group border border-line bg-panel p-6 transition-colors duration-500 hover:border-accent">
-                <div className="text-[13px] font-semibold uppercase tracking-[0.14em] text-fog">{m.label}</div>
-                <div className="tnum mt-2 text-4xl font-extrabold text-white">
-                  {loading ? '-' : m.value}
-                </div>
-                <div className="mt-2 text-xs text-fog/60">{dataNote}</div>
+              <div className="card card-hover h-full p-6">
+                <div className="text-[12px] font-semibold uppercase tracking-[0.12em] text-muted">{m.label}</div>
+                <div className="tnum mt-2 text-4xl font-bold text-ink">{loading ? '—' : liveOk ? Number(m.value).toLocaleString() : '—'}</div>
+                <div className="mt-2 text-[12px] text-muted">{liveOk ? 'Live from API' : loading ? 'Loading…' : 'Unavailable'}</div>
               </div>
             </GsapReveal>
           ))}
@@ -423,51 +560,49 @@ function LiveEvidence({
   )
 }
 
-function Accordions() {
-  const items = [
-    { title: 'FEBRL3 links, 5K records', stat: 'Recall 0.9947', body: 'Temporal check across two snapshots. Zero incorrect automatic merges in tested sets.', seed: 'syncguard-febrl', active: true },
-    { title: 'Walmart Amazon catalog', stat: 'F1 0.649', body: 'Product pairs contributed training signal across noisy titles and attributes.', seed: 'syncguard-walmart' },
-    { title: 'Amazon Google catalog', stat: 'F1 0.355', body: 'Person record behavior rests on voter validation, never on catalog claims.', seed: 'syncguard-amazon' },
+function BenchmarkPreview() {
+  const cards = [
+    {
+      title: 'FEBRL3 person records',
+      stat: 'F1 0.613',
+      body: 'ML Logistic (7 features): precision 0.522, recall 0.743 on 5K synthetic records with real missing values.',
+    },
+    {
+      title: 'Walmart–Amazon products',
+      stat: 'F1 0.649',
+      body: 'ML Logistic (6 features) cuts false positives from 321 (rules) to 15 at precision 0.870.',
+    },
+    {
+      title: 'Amazon–Google software',
+      stat: 'F1 0.355',
+      body: 'The same approach is under-trained on software titles — published as measured, with the limits stated.',
+    },
   ]
   return (
-    <section className="border-y border-line bg-ink-950">
-      <div className="mx-auto w-full max-w-7xl px-4 py-32 md:px-6 md:py-48">
+    <section className="border-y border-line bg-navy-900/40" aria-labelledby="benchmark-preview-title">
+      <div className="mx-auto w-full max-w-7xl px-4 py-20 md:px-6 md:py-28">
         <GsapReveal>
-          <h2 className="max-w-[24ch] text-4xl font-extrabold tracking-tighter text-white md:text-5xl">
+          <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-accent">Measured in public</p>
+          <h2 id="benchmark-preview-title" className="mt-3 max-w-[26ch] text-balance text-4xl font-bold tracking-tight text-ink md:text-5xl">
             Trained once, measured in public
           </h2>
-          <p className="mt-4 max-w-[65ch] text-[15px] leading-relaxed text-fog">
-            One LogisticRegression matcher serves every feature. Thresholds stay frozen. Expand each
-            benchmark to see what it actually proves.
+          <p className="mt-4 max-w-[65ch] text-[15px] leading-relaxed text-muted">
+            One logistic-regression matcher serves every feature set. Thresholds stay frozen between validation and
+            test. The Benchmarks page publishes precision, recall, and confusion counts for each dataset.
           </p>
         </GsapReveal>
-        <div className="mt-12 flex min-h-[26rem] flex-col gap-4 md:flex-row">
-          {items.map((b) => (
-            <article
-              key={b.title}
-              className={`group relative flex-1 overflow-hidden border border-line transition-all duration-700 ease-out md:hover:flex-[2.2] ${b.active ? 'md:flex-[2.2]' : ''}`}
-            >
-              <img
-                src={`https://picsum.photos/seed/${b.seed}/900/1100`}
-                alt=""
-                aria-hidden
-                width={900}
-                height={1100}
-                loading="lazy"
-                className="absolute inset-0 h-full w-full object-cover opacity-25 grayscale contrast-125 transition-transform duration-700 ease-out group-hover:scale-105"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-ink-950 via-ink-950/70 to-ink-950/20" />
-              <div className="relative flex h-full min-h-[22rem] flex-col justify-end p-7">
-                <p className="tnum text-3xl font-extrabold text-white">{b.stat}</p>
-                <h3 className="mt-2 text-xl font-extrabold text-white">{b.title}</h3>
-                <p className="mt-2 max-w-[46ch] text-sm leading-relaxed text-fog md:max-h-0 md:overflow-hidden md:opacity-0 md:transition-all md:duration-500 md:group-hover:max-h-40 md:group-hover:opacity-100">
-                  {b.body}
-                </p>
-                <Link to="/benchmarks" className="sg-btn mt-5 w-fit border border-white/30 bg-white/10 px-4 py-2 text-sm text-white hover:bg-white hover:text-ink-950">
-                  View benchmarks
+        <div className="mt-10 grid gap-4 md:grid-cols-3">
+          {cards.map((b, i) => (
+            <GsapReveal key={b.title} delay={i * 0.06}>
+              <article className="card card-hover flex h-full flex-col p-6">
+                <p className="tnum text-[30px] font-bold text-ink">{b.stat}</p>
+                <h3 className="mt-2 text-[16px] font-bold text-ink">{b.title}</h3>
+                <p className="mt-2 flex-1 text-[13.5px] leading-relaxed text-muted">{b.body}</p>
+                <Link to="/benchmarks" className="btn btn-secondary mt-5 w-fit px-4 py-2 text-[13px]">
+                  View benchmarks <ArrowRight size={14} aria-hidden />
                 </Link>
-              </div>
-            </article>
+              </article>
+            </GsapReveal>
           ))}
         </div>
       </div>
@@ -477,34 +612,41 @@ function Accordions() {
 
 function Closing() {
   return (
-    <section className="sg-wash mx-auto w-full max-w-7xl px-4 py-32 md:px-6 md:py-48">
+    <section className="mx-auto w-full max-w-7xl px-4 py-20 md:px-6 md:py-28" aria-labelledby="closing-title">
       <GsapReveal>
-        <div className="grid items-center gap-8 border border-line bg-accent p-8 md:grid-cols-12 md:p-14">
-          <div className="md:col-span-8">
-            <h2 className="max-w-[20ch] text-4xl font-extrabold leading-[1.05] tracking-tighter text-white md:text-6xl">
-              Upload two extracts today
-            </h2>
-            <p className="mt-4 max-w-[56ch] text-lg leading-relaxed text-blue-100">
-              Run the three minute flow from upload to verified write against your own sample.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-4 md:col-span-4 md:justify-end">
-            <Link to="/dashboard" className="sg-btn group bg-white px-7 py-4 text-base text-ink-950 hover:bg-slate-200">
-              Open live overview
-              <ArrowRight size={18} weight="bold" className="transition-transform duration-300 group-hover:translate-x-1" />
-            </Link>
+        <div className="relative overflow-hidden rounded-[20px] bg-navy-900 px-8 py-12 text-white md:px-14 md:py-16">
+          <SceneLayer />
+          <div aria-hidden className="absolute inset-0 bg-[radial-gradient(36rem_20rem_at_15%_0%,rgb(47_107_255/0.22),transparent_65%),linear-gradient(to_right,rgba(6,11,22,0.55),rgba(6,11,22,0.25))]" />
+          <div className="relative grid items-center gap-8 md:grid-cols-12">
+            <div className="md:col-span-8">
+              <h2 id="closing-title" className="max-w-[22ch] text-balance text-4xl font-bold leading-[1.08] tracking-tight md:text-5xl">
+                Upload two extracts today
+              </h2>
+              <p className="mt-4 max-w-[56ch] text-[16px] leading-relaxed text-[#a9bcd8]">
+                Run the flow from upload to verified write against your own sample — every decision keeps its evidence.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-3 md:col-span-4 md:justify-end">
+              <Link to="/dashboard" className="btn btn-primary group px-6 py-3 text-[15px]">
+                Open live overview
+                <ArrowRight size={16} weight="bold" aria-hidden className="transition-transform duration-300 group-hover:translate-x-1" />
+              </Link>
+            </div>
           </div>
         </div>
       </GsapReveal>
-      <footer className="flex flex-wrap items-center gap-x-8 gap-y-3 border border-t-0 border-line bg-ink-950 px-6 py-6 text-[13px] text-fog/60">
-        <span className="font-bold text-fog">SyncGuard</span>
-        <Link to="/dashboard" className="hover:text-fog transition-colors">Overview</Link>
-        <Link to="/matching" className="hover:text-fog transition-colors">Matching</Link>
-        <Link to="/conflicts" className="hover:text-fog transition-colors">Conflicts</Link>
-        <Link to="/audit" className="hover:text-fog transition-colors">Audit</Link>
-        <a href="/api/docs" className="ml-auto hover:text-fog transition-colors">
-          OpenAPI docs
-        </a>
+      <footer className="mt-10 flex flex-wrap items-center gap-x-7 gap-y-3 border-t border-line pt-6 text-[13px] text-muted">
+        <span className="inline-flex items-center gap-2.5">
+          <Logo compact />
+          <span>Explainable reconciliation · Verified synchronization</span>
+        </span>
+        <nav aria-label="Footer" className="ml-auto flex flex-wrap gap-x-6 gap-y-2">
+          <Link to="/dashboard" className="transition-colors hover:text-ink">Overview</Link>
+          <Link to="/matching" className="transition-colors hover:text-ink">Matching</Link>
+          <Link to="/conflicts" className="transition-colors hover:text-ink">Conflicts</Link>
+          <Link to="/audit" className="transition-colors hover:text-ink">Audit</Link>
+          <Link to="/benchmarks" className="transition-colors hover:text-ink">Benchmarks</Link>
+        </nav>
       </footer>
     </section>
   )
@@ -513,9 +655,8 @@ function Closing() {
 export default function Landing() {
   const { live, liveOk, specMatch, loading, error } = useLandingData()
 
-  const metrics: Live = live ?? { records: 2200, sources: 4, matches: 23, conflicts: 20, jobs: 1 }
-  const dataNote = liveOk ? 'Live DB' : 'Sample'
-  const confidence = specMatch ? (Math.min(specMatch.confidence, 0.999) * 100).toFixed(1) : '98.4'
+  const metrics: Live = live ?? { records: 0, sources: 0, matches: 0, conflicts: 0, jobs: 0 }
+  const confidence = specMatch ? (Math.min(specMatch.confidence, 0.999) * 100).toFixed(1) : null
   const evidence = specMatch?.evidence ?? {}
   const emailOk = evidence.email?.match ?? true
   const phoneMissing = evidence.phone?.reason === 'missing_field' || evidence.phone?.match === false
@@ -524,21 +665,23 @@ export default function Landing() {
   const risk: string = specMatch?.evidence?.risk ?? specMatch?.risk ?? 'MEDIUM'
 
   return (
-    <div className="w-full">
+    <div className="min-h-dvh bg-navy-950 text-ink">
+      <PublicHeader />
       <Hero />
-      <PartnerMarquee />
+      <CapabilityStrip />
       {error && (
         <div className="mx-auto w-full max-w-7xl px-4 md:px-6">
-          <div role="status" className="mt-8 border border-warn/40 bg-warn/10 px-5 py-4 text-sm text-warn">
+          <div role="status" className="mt-8 rounded-[10px] border border-warn/30 bg-warn-soft px-5 py-4 text-[13.5px] font-medium text-warn">
             {error}
           </div>
         </div>
       )}
-      <Bento />
-      <PinnedGallery />
+      <Workflow />
+      <ConflictClose />
       <LiveEvidence
         loading={loading}
         liveOk={liveOk}
+        hasSpec={!!specMatch}
         confidence={confidence}
         emailOk={emailOk}
         phoneMissing={phoneMissing}
@@ -546,9 +689,8 @@ export default function Landing() {
         recommendation={recommendation}
         risk={risk}
         metrics={metrics}
-        dataNote={dataNote}
       />
-      <Accordions />
+      <BenchmarkPreview />
       <Closing />
     </div>
   )
