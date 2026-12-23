@@ -50,6 +50,29 @@ def cors_origins(raw: object) -> list:
 
 origins = cors_origins(getattr(settings, "CORS_ORIGINS", "*"))
 
+
+def _cors_headers_for(request: Request) -> dict:
+    """CORS headers for responses this middleware short-circuits (401/403).
+
+    Starlette's CORSMiddleware only decorates responses it sees; for
+    rejections produced here we must attach equivalent headers ourselves,
+    otherwise browsers report a CORS error and hide the real status.
+    Only allowlisted (or explicitly wildcard-configured) origins are ever
+    reflected — arbitrary origins are never echoed back.
+    """
+    origin = request.headers.get("Origin", "")
+    if not origin:
+        return {}
+    if "*" in origins:
+        return {"Access-Control-Allow-Origin": "*", "Vary": "Origin"}
+    if origin in origins:
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Vary": "Origin",
+        }
+    return {}
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
@@ -101,13 +124,13 @@ async def require_auth(request: Request, call_next):
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             origin = request.headers.get("Origin", "")
             if not origin:
-                return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
+                return JSONResponse(status_code=403, content={"detail": "Forbidden origin"}, headers=_cors_headers_for(request))
             if "*" not in origins and origin not in origins:
-                return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
+                return JSONResponse(status_code=403, content={"detail": "Forbidden origin"}, headers=_cors_headers_for(request))
             if not authmod.verify_csrf(token, request.headers.get("X-CSRF-Token", "")):
-                return JSONResponse(status_code=403, content={"detail": "CSRF validation failed"})
+                return JSONResponse(status_code=403, content={"detail": "CSRF validation failed"}, headers=_cors_headers_for(request))
         return await call_next(request)
-    return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+    return JSONResponse(status_code=401, content={"detail": "Unauthorized"}, headers=_cors_headers_for(request))
 
 
 @app.exception_handler(Exception)
