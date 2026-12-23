@@ -54,9 +54,11 @@ function useLandingData() {
         )
         if (results.some((r: any) => r.status === 'fulfilled')) {
           setLiveOk(true)
-        } else if (!statuses.includes(401)) {
-          // 401 simply means live data requires sign-in (expected for
-          // anonymous visitors now that production auth is enabled).
+        } else if (!statuses.includes(401) && statuses.some((s: any) => s !== null)) {
+          // 401 (or a response browsers hide entirely — no status at all)
+          // simply means live data requires sign-in, which is expected for
+          // anonymous visitors now that production auth is enabled. Only
+          // warn when the backend answered with a real non-401 failure.
           setError('Live backend data is unavailable right now. Operators can open the workspace to check again.')
         }
         setLive({

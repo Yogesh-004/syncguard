@@ -222,6 +222,43 @@ def test_api_key_header_mutation_without_csrf(monkeypatch):
         assert c.get("/records?limit=1", headers={"X-API-Key": "wrong"}).status_code == 401
 
 
+def test_401_carries_cors_headers_for_allowlisted_origin(monkeypatch):
+    """Regression: auth rejections must carry CORS headers, otherwise
+    browsers block the response and report a CORS error instead of 401."""
+    _configure(monkeypatch)
+    import backend.app.main as main_mod
+    monkeypatch.setattr(main_mod, "origins", ["https://app.example"])
+    from backend.app.main import app
+    from fastapi.testclient import TestClient
+    with TestClient(app, base_url="https://testserver") as c:
+        r = c.get("/records?limit=1", headers={"Origin": "https://app.example"})
+        assert r.status_code == 401
+        assert r.headers.get("access-control-allow-origin") == "https://app.example"
+        assert r.headers.get("access-control-allow-credentials") == "true"
+        # Disallowed origins are never reflected back.
+        r2 = c.get("/records?limit=1", headers={"Origin": "https://evil.example.com"})
+        assert r2.status_code == 401
+        assert r2.headers.get("access-control-allow-origin") != "https://evil.example.com"
+        # No Origin header (non-browser client): still a clean 401.
+        r3 = c.get("/records?limit=1")
+        assert r3.status_code == 401
+
+
+def test_403_csrf_rejection_carries_cors_headers(monkeypatch):
+    _configure(monkeypatch)
+    import backend.app.main as main_mod
+    monkeypatch.setattr(main_mod, "origins", ["https://app.example"])
+    from backend.app.main import app
+    from fastapi.testclient import TestClient
+    with TestClient(app, base_url="https://testserver") as c:
+        _login(c)
+        r = c.post("/sources", json={"name": "cors-403", "source_type": "csv"},
+                   headers={"Origin": "https://app.example"})
+        assert r.status_code == 403
+        assert r.headers.get("access-control-allow-origin") == "https://app.example"
+        assert r.headers.get("access-control-allow-credentials") == "true"
+
+
 def test_dev_open_when_key_unset(monkeypatch):
     _configure(monkeypatch, key="")
     from backend.app.main import app
